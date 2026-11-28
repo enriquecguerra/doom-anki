@@ -1,5 +1,7 @@
 # Doom Anki
 
+Doom Anki takes its name and its approach to opinionated defaults from [Doom Emacs](https://github.com/doomemacs/core).
+
 Personal opinionated Anki desktop configuration add-on (Monokai Pro/Light-inspired theming, Atkinson Hyperlegible typography, pixel-aligned distraction-free layout, keyboard shortcuts, and smart 5-state Sync indicator).
 
 > **Note:** Doom Anki is my personal Anki desktop config packaged as a standalone add-on so it can be toggled easily via **Tools → Doom Anki** or shared as an `.ankiaddon`.
