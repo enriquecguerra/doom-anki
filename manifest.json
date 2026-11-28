@@ -1,0 +1,9 @@
+{
+    "name": "Doom Anki",
+    "package": "doom_anki",
+    "ankiweb_id": "",
+    "author": "Henry",
+    "version": "1.0.0",
+    "min_point_version": 250000,
+    "conflicts": []
+}

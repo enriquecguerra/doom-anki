@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from aqt import mw
+from aqt.qt import (
+    QCheckBox,
+    QDialog,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+from aqt.utils import tooltip
+
+
+class DoomAnkiDialog(QDialog):
+    """Quick settings dialog for Doom Anki (personal Anki desktop config)."""
+
+    def __init__(
+        self,
+        module_name: str,
+        get_config: Callable[[], dict[str, Any]],
+        on_saved: Callable[[dict[str, Any]], None] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent or mw)
+        self._module_name = module_name
+        self._get_config = get_config
+        self._on_saved = on_saved
+
+        self.setWindowTitle("Doom Anki")
+        self.resize(520, 460)
+
+        root = QVBoxLayout(self)
+
+        desc = QLabel(
+            "<b>Doom Anki</b> is an opinionated personal Anki desktop configuration: "
+            "Monokai Pro Dark/Light theme, Atkinson Hyperlegible typography, centered "
+            "distraction-free layout, keyboard shortcuts (Z undo, Alt menu bar, Alt+Enter "
+            "fullscreen, Alt+B toggle bars, Alt+0 reset window), and a 5-state Sync indicator."
+        )
+        desc.setWordWrap(True)
+        root.addWidget(desc)
+
+        # Theme & Window
+        theme_group = QGroupBox("Theme && Window")
+        theme_layout = QVBoxLayout(theme_group)
+        self.chk_theme = QCheckBox("Monokai Pro theme (Dark & Light, WebViews + native dialogs)")
+        self.chk_icon = QCheckBox("Custom AMGI app icon & clean 'Anki' window title")
+        self.chk_autohide_menu = QCheckBox("Auto-hide menu bar (tap Alt to toggle)")
+        for cb in (self.chk_theme, self.chk_icon, self.chk_autohide_menu):
+            theme_layout.addWidget(cb)
+        root.addWidget(theme_group)
+
+        # Layout & Reviewer
+        layout_group = QGroupBox("Layout && Reviewer")
+        layout_box = QVBoxLayout(layout_group)
+        self.chk_centered = QCheckBox("Centered toolbar, decklist card & 4-digit monospace counts")
+        self.chk_hover_counts = QCheckBox("Hover-only reviewer counts & button intervals")
+        self.chk_pill = QCheckBox("Solid Monokai Pro answer confirmation pills")
+        self.chk_hide_bars_review = QCheckBox("Auto-hide top & bottom bars during review (Alt+B toggles)")
+        for cb in (self.chk_centered, self.chk_hover_counts, self.chk_pill, self.chk_hide_bars_review):
+            layout_box.addWidget(cb)
+        root.addWidget(layout_group)
+
+        # Fullscreen & Sync
+        extra_group = QGroupBox("Fullscreen && Sync")
+        extra_box = QVBoxLayout(extra_group)
+        self.chk_fullscreen_bars = QCheckBox("Hide bars in fullscreen with edge hover-to-reveal (Alt+Enter)")
+        self.chk_smart_sync = QCheckBox("Smart 5-state Sync indicator (polls sync server read-only)")
+        for cb in (self.chk_fullscreen_bars, self.chk_smart_sync):
+            extra_box.addWidget(cb)
+        root.addWidget(extra_group)
+
+        note = QLabel(
+            "Note: Most toggles apply on the next screen redraw; theme, icon, and menu bar "
+            "changes take full effect after restarting Anki. Advanced options remain editable "
+            "in Tools → Add-ons → Doom Anki → Config."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("opacity: 0.78; font-size: 11px;")
+        root.addWidget(note)
+
+        root.addStretch(1)
+
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+        save_btn = QPushButton("Save Settings")
+        save_btn.clicked.connect(self._save)
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.accept)
+        footer.addWidget(save_btn)
+        footer.addWidget(close_btn)
+        root.addLayout(footer)
+
+        self._load()
+
+    def _load(self) -> None:
+        cfg = self._get_config()
+        self.chk_theme.setChecked(bool(cfg.get("monokai_pro_theme", True)))
+        self.chk_icon.setChecked(bool(cfg.get("use_amgi_icon", True)))
+        self.chk_autohide_menu.setChecked(bool(cfg.get("auto_hide_menubar", True)))
+
+        self.chk_centered.setChecked(bool(cfg.get("center_toolbar_on_browse", True)))
+        self.chk_hover_counts.setChecked(bool(cfg.get("hover_only_counts_and_intervals", True)))
+        self.chk_pill.setChecked(bool(cfg.get("answer_confirmation_pill", True)))
+        self.chk_hide_bars_review.setChecked(bool(cfg.get("hide_bars_in_review", False)))
+
+        self.chk_fullscreen_bars.setChecked(bool(cfg.get("hide_bars_in_fullscreen", True)))
+        self.chk_smart_sync.setChecked(bool(cfg.get("smart_sync_indicator", True)))
+
+    def _save(self) -> None:
+        cfg = dict(self._get_config())
+        cfg["monokai_pro_theme"] = self.chk_theme.isChecked()
+        cfg["use_amgi_icon"] = self.chk_icon.isChecked()
+        cfg["auto_hide_menubar"] = self.chk_autohide_menu.isChecked()
+
+        centered = self.chk_centered.isChecked()
+        cfg["center_toolbar_on_browse"] = centered
+        cfg["equal_width_toolbar_items"] = centered
+        cfg["center_counts_on_learn"] = centered
+        cfg["center_decklist_on_browse"] = centered
+
+        cfg["hover_only_counts_and_intervals"] = self.chk_hover_counts.isChecked()
+        cfg["answer_confirmation_pill"] = self.chk_pill.isChecked()
+        cfg["hide_bars_in_review"] = self.chk_hide_bars_review.isChecked()
+
+        fs = self.chk_fullscreen_bars.isChecked()
+        cfg["hide_menubar_in_fullscreen"] = fs
+        cfg["hide_bars_in_fullscreen"] = fs
+        cfg["hover_reveal_bars_in_fullscreen"] = fs
+
+        cfg["smart_sync_indicator"] = self.chk_smart_sync.isChecked()
+
+        if mw is not None:
+            mw.addonManager.writeConfig(self._module_name, cfg)
+        if self._on_saved is not None:
+            self._on_saved(cfg)
+        tooltip("Saved Doom Anki settings (restart Anki for full theme/bar changes).")
