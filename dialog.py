@@ -38,7 +38,7 @@ class DoomAnkiDialog(QDialog):
 
         desc = QLabel(
             "<b>Doom Anki</b> is an opinionated personal Anki desktop configuration: "
-            "Monokai Pro Dark/Light theme, Atkinson Hyperlegible typography, centered "
+            "Monokai Pro/Light-inspired theme, Atkinson Hyperlegible typography, centered "
             "distraction-free layout, keyboard shortcuts (Z undo, Alt menu bar, Alt+Enter "
             "fullscreen, Alt+B toggle bars, Alt+0 reset window), and a 5-state Sync indicator."
         )
@@ -48,8 +48,8 @@ class DoomAnkiDialog(QDialog):
         # Theme & Window
         theme_group = QGroupBox("Theme && Window")
         theme_layout = QVBoxLayout(theme_group)
-        self.chk_theme = QCheckBox("Monokai Pro theme (Dark & Light, WebViews + native dialogs)")
-        self.chk_icon = QCheckBox("Custom AMGI app icon & clean 'Anki' window title")
+        self.chk_theme = QCheckBox("Monokai Pro/Light-inspired theme (WebViews + native dialogs)")
+        self.chk_icon = QCheckBox("Custom Anki icon and clean 'Anki' window title")
         self.chk_autohide_menu = QCheckBox("Auto-hide menu bar (tap Alt to toggle)")
         for cb in (self.chk_theme, self.chk_icon, self.chk_autohide_menu):
             theme_layout.addWidget(cb)
@@ -58,10 +58,10 @@ class DoomAnkiDialog(QDialog):
         # Layout & Reviewer
         layout_group = QGroupBox("Layout && Reviewer")
         layout_box = QVBoxLayout(layout_group)
-        self.chk_centered = QCheckBox("Centered toolbar, decklist card & 4-digit monospace counts")
-        self.chk_hover_counts = QCheckBox("Hover-only reviewer counts & button intervals")
-        self.chk_pill = QCheckBox("Solid Monokai Pro answer confirmation pills")
-        self.chk_hide_bars_review = QCheckBox("Auto-hide top & bottom bars during review (Alt+B toggles)")
+        self.chk_centered = QCheckBox("Centered toolbar, decklist card, and 4-digit monospace counts")
+        self.chk_hover_counts = QCheckBox("Hover-only reviewer counts and button intervals")
+        self.chk_pill = QCheckBox("Solid Monokai Pro-inspired answer confirmation pills")
+        self.chk_hide_bars_review = QCheckBox("Auto-hide top and bottom bars during review (Alt+B toggles)")
         for cb in (self.chk_centered, self.chk_hover_counts, self.chk_pill, self.chk_hide_bars_review):
             layout_box.addWidget(cb)
         root.addWidget(layout_group)
