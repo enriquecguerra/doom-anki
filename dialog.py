@@ -50,8 +50,8 @@ class DoomAnkiDialog(QDialog):
         theme_layout = QVBoxLayout(theme_group)
         self.chk_theme = QCheckBox("Monokai Pro/Light-inspired theme (WebViews + native dialogs)")
         self.chk_icon = QCheckBox("Custom Anki icon and clean 'Anki' window title")
-        self.chk_autohide_menu = QCheckBox("Auto-hide menu bar (tap Alt to toggle)")
-        for cb in (self.chk_theme, self.chk_icon, self.chk_autohide_menu):
+        self.chk_toggle_menu = QCheckBox("Toggle the menu bar with Alt")
+        for cb in (self.chk_theme, self.chk_icon, self.chk_toggle_menu):
             theme_layout.addWidget(cb)
         root.addWidget(theme_group)
 
@@ -102,7 +102,7 @@ class DoomAnkiDialog(QDialog):
         cfg = self._get_config()
         self.chk_theme.setChecked(bool(cfg.get("monokai_pro_theme", True)))
         self.chk_icon.setChecked(bool(cfg.get("use_amgi_icon", True)))
-        self.chk_autohide_menu.setChecked(bool(cfg.get("auto_hide_menubar", True)))
+        self.chk_toggle_menu.setChecked(bool(cfg.get("auto_hide_menubar", True)))
 
         self.chk_centered.setChecked(bool(cfg.get("center_toolbar_on_browse", True)))
         self.chk_hover_counts.setChecked(bool(cfg.get("hover_only_counts_and_intervals", True)))
@@ -116,7 +116,7 @@ class DoomAnkiDialog(QDialog):
         cfg = dict(self._get_config())
         cfg["monokai_pro_theme"] = self.chk_theme.isChecked()
         cfg["use_amgi_icon"] = self.chk_icon.isChecked()
-        cfg["auto_hide_menubar"] = self.chk_autohide_menu.isChecked()
+        cfg["auto_hide_menubar"] = self.chk_toggle_menu.isChecked()
 
         centered = self.chk_centered.isChecked()
         cfg["center_toolbar_on_browse"] = centered

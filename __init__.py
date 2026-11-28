@@ -1448,7 +1448,7 @@ def _setup_fullscreen_shortcuts() -> None:
         _bind_alt_shortcut(toggle_bars_key, _toggle_bars_manual)
 
 
-# --- 4. Auto-hide menu bar (press solo Alt to toggle, like Firefox / VS Code) ---
+# --- 4. Toggle the menu bar with a solo Alt press ---
 
 def _is_right_alt_down() -> bool:
     if sys.platform != "win32":
@@ -1482,10 +1482,6 @@ class _AltMenuBarFilter(QObject):
     def eventFilter(self, obj: Any, event: Any) -> bool:
         if mw is None or event is None:
             return False
-        cfg = _get_config()
-        menubar = mw.menuBar()
-        auto_hide = bool(cfg.get("auto_hide_menubar", True))
-
         etype = event.type()
         if etype in (QEvent.Type.Shortcut, QEvent.Type.ShortcutOverride):
             if self._alt_pressed:
@@ -1528,36 +1524,22 @@ class _AltMenuBarFilter(QObject):
                 # Ignore Windows' synthetic Ctrl event that accompanies AltGr
                 if key != Qt.Key.Key_Control:
                     self._other_key_pressed = True
-            elif auto_hide and menubar is not None and key == Qt.Key.Key_Escape and _is_menubar_shown():
-                _set_menubar_shown(False)
         elif etype == QEvent.Type.KeyRelease:
             if self._is_alt_event(event) and not event.isAutoRepeat():
                 should_toggle = (
-                    auto_hide
-                    and menubar is not None
-                    and self._alt_pressed
+                    self._alt_pressed
                     and not self._other_key_pressed
                     and mw.isActiveWindow()
+                    and mw.menuBar() is not None
+                    and _get_config().get("auto_hide_menubar", True)
                 )
                 self._alt_pressed = False
                 self._other_key_pressed = False
                 if should_toggle:
                     _set_menubar_shown(not _is_menubar_shown())
                     return True
-        elif etype == QEvent.Type.MouseButtonPress:
-            if self._alt_pressed:
-                self._other_key_pressed = True
-            if auto_hide and menubar is not None and _is_menubar_shown() and isinstance(obj, QWidget):
-                # Hide menu bar when clicking back into the main window outside menus
-                w: QWidget | None = obj
-                in_menu = False
-                while w is not None:
-                    if w is menubar or w.inherits("QMenu"):
-                        in_menu = True
-                        break
-                    w = w.parentWidget()
-                if not in_menu and mw.isActiveWindow():
-                    _set_menubar_shown(False)
+        elif etype == QEvent.Type.MouseButtonPress and self._alt_pressed:
+            self._other_key_pressed = True
         return False
 
 

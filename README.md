@@ -22,7 +22,7 @@ Personal opinionated Anki desktop configuration add-on (Monokai Pro/Light-inspir
 
 ### 3. Shortcuts & Fullscreen Mode
 - **`Z`:** Undo in `review`, `overview`, and `deckBrowser` (ignored while typing in text inputs).
-- **`Alt` (solo tap):** The menu bar starts visible in windowed mode. Tap `Alt` to show or hide it.
+- **`Alt` (solo tap):** The menu bar starts visible in windowed mode. Tap `Alt` to show or hide it. Clicking elsewhere keeps your choice.
 - **`Alt+Enter`:** Fullscreen with hidden bars and top/bottom edge hover-to-reveal.
 - **`Alt+B`:** Toggle top/bottom bars in windowed mode.
 - **`Alt+0`:** Reset window to centered `667 × 570`.
