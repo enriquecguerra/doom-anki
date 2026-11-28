@@ -6,6 +6,7 @@ import pathlib
 import sys
 import time
 import urllib.request
+from urllib.parse import quote
 from typing import Any
 
 from aqt import gui_hooks, mw
@@ -15,6 +16,7 @@ from aqt.qt import (
     QDialog,
     QEasingCurve,
     QEvent,
+    QFontDatabase,
     QGraphicsOpacityEffect,
     QIcon,
     QKeySequence,
@@ -53,6 +55,39 @@ _last_sync_poll_ts: float = 0.0
 _current_sync_state: str = "synced"
 _current_remote_dirty: bool = False
 _initialized: bool = False
+_FONT_FAMILIES = {
+    "atkinson-next": "Atkinson Hyperlegible Next",
+    "atkinson-mono": "Atkinson Hyperlegible Mono",
+}
+_FONT_STYLES = {"regular": "normal", "italic": "italic"}
+_FONT_DIR = pathlib.Path(__file__).resolve().parent / "assets" / "fonts"
+_bundled_fonts_css = ""
+
+
+def _register_bundled_fonts() -> None:
+    global _bundled_fonts_css
+    if mw is None:
+        return
+    # Qt widgets can resolve these names without a system-wide font install.
+    for folder in _FONT_FAMILIES:
+        for stem in _FONT_STYLES:
+            QFontDatabase.addApplicationFont(str(_FONT_DIR / folder / f"{stem}.ttf"))
+
+    # Give WebEngine an explicit source, including when it uses a separate process.
+    manager = mw.addonManager
+    manager.setWebExports(
+        __name__, r"assets/fonts/atkinson-(?:next|mono)/(?:regular|italic)\.ttf$"
+    )
+    package = quote(manager.addonFromModule(__name__), safe="")
+    faces = []
+    for folder, family in _FONT_FAMILIES.items():
+        for stem, style in _FONT_STYLES.items():
+            url = f"/_addons/{package}/assets/fonts/{folder}/{stem}.ttf"
+            faces.append(
+                f"@font-face {{ font-family: '{family}'; src: url('{url}') format('truetype'); "
+                f"font-style: {style}; font-weight: 200 800; font-display: swap; }}"
+            )
+    _bundled_fonts_css = "<style>" + "\n".join(faces) + "</style>"
 
 
 def _get_config() -> dict[str, Any]:
@@ -123,6 +158,9 @@ def _build_center_browse_js(mono_font: str, equal_boxes: bool) -> str:
     }}
     alignBrowse();
     requestAnimationFrame(alignBrowse);
+    if (document.fonts && document.fonts.status === 'loading') {{
+        document.fonts.ready.then(alignBrowse);
+    }}
     if (!window.__henryBrowseResize) {{
         window.__henryBrowseResize = true;
         window.addEventListener('resize', alignBrowse);
@@ -224,6 +262,9 @@ def _build_center_counts_js(mono_font: str) -> str:
     }}
 
     scheduleAlign();
+    if (document.fonts && document.fonts.status === 'loading') {{
+        document.fonts.ready.then(alignBottom);
+    }}
     if (!window.__henryBottomAligned) {{
         window.__henryBottomAligned = true;
         window.addEventListener('resize', alignBottom);
@@ -1137,6 +1178,7 @@ def _apply_qt_monokai_theme() -> None:
 
 def _on_webview_will_set_content(web_content: Any, context: Any) -> None:
     cfg = _get_config()
+    web_content.head += _bundled_fonts_css
     sans = str(cfg.get("ui_font_sans", "Atkinson Hyperlegible Next")).strip()
     mono = str(cfg.get("ui_font_mono", "Atkinson Hyperlegible Mono")).strip()
 
@@ -1524,9 +1566,9 @@ def _setup_auto_hide_menubar() -> None:
     if mw is None:
         return
     cfg = _get_config()
+    _set_menubar_shown(not (mw.isFullScreen() and cfg.get("hide_menubar_in_fullscreen", True)))
     if not cfg.get("auto_hide_menubar", True):
         return
-    _set_menubar_shown(False)
     app = QApplication.instance()
     if app is not None and _alt_menubar_filter is None:
         _alt_menubar_filter = _AltMenuBarFilter(app)
@@ -1915,6 +1957,7 @@ def _init() -> None:
     if mw is None or _initialized:
         return
     _initialized = True
+    _register_bundled_fonts()
     gui_hooks.top_toolbar_did_redraw.append(_on_top_toolbar_did_redraw)
     gui_hooks.deck_browser_did_render.append(_on_deck_browser_did_render)
     gui_hooks.reviewer_did_show_question.append(_on_reviewer_did_show_question)

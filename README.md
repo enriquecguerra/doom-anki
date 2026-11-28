@@ -13,14 +13,14 @@ Personal opinionated Anki desktop configuration add-on (Monokai Pro/Light-inspir
 - **Windows 11 title bar sync, custom Anki icon & clean title:** Syncs the native Windows 11 title bar via `DwmSetWindowAttribute`, sets the window title to `"Anki"`, and applies the custom Anki icon (`assets/amgi_icon.ico`) while keeping native Snap Layouts and resizing.
 
 ### 2. Typography & Distraction-Free Layout
-- **Fonts.** Uses `Atkinson Hyperlegible Next` and `Atkinson Hyperlegible Mono` when installed, with fallback fonts. Toolbar items, buttons, and deck counts use monospaced numerals.
+- **Fonts.** Bundles `Atkinson Hyperlegible Next` and `Atkinson Hyperlegible Mono`, including their variable-weight italics. No system font installation is required. Toolbar items, buttons, and deck counts use monospaced numerals.
 - **Top toolbar.** Equal-width flex boxes center `Browse`, and the review top-bar background matches the active card.
 - **Five-state sync indicator.** The read-only `Sync` indicator uses the theme's text color when up to date, blue for local changes, red for remote changes, purple for changes on both sides, and yellow when a full one-way sync is required.
 - **Decklist & Reviewer:** Centered rounded decklist card with 4-digit zero-padded counts, hover-only reviewer counts & button intervals, and solid-colored Monokai Pro answer confirmation pills.
 
 ### 3. Shortcuts & Fullscreen Mode
 - **`Z`:** Undo in `review`, `overview`, and `deckBrowser` (ignored while typing in text inputs).
-- **`Alt` (solo tap):** Auto-hides the menu bar by default; tap `Alt` to show/hide it.
+- **`Alt` (solo tap):** The menu bar starts visible in windowed mode. Tap `Alt` to show or hide it.
 - **`Alt+Enter`:** Fullscreen with hidden bars and top/bottom edge hover-to-reveal.
 - **`Alt+B`:** Toggle top/bottom bars in windowed mode.
 - **`Alt+0`:** Reset window to centered `667 × 570`.
@@ -40,3 +40,6 @@ In Anki Desktop, open **Tools → Add-ons → Get Add-ons** and enter `513671747
 ## License
 
 GNU Affero General Public License v3.0. [License text](LICENSE)
+
+The bundled fonts are distributed under the SIL Open Font License 1.1.
+[Atkinson Hyperlegible Next license](assets/fonts/atkinson-next/OFL.txt) · [Atkinson Hyperlegible Mono license](assets/fonts/atkinson-mono/OFL.txt)
