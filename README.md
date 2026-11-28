@@ -13,8 +13,9 @@ Personal opinionated Anki desktop configuration add-on (Monokai Pro/Light-inspir
 - **Windows 11 title bar sync, custom Anki icon & clean title:** Syncs the native Windows 11 title bar via `DwmSetWindowAttribute`, sets the window title to `"Anki"`, and applies the custom Anki icon (`assets/amgi_icon.ico`) while keeping native Snap Layouts and resizing.
 
 ### 2. Typography & Distraction-Free Layout
-- **Fonts:** `Atkinson Hyperlegible Next` for UI/card fallback; `Atkinson Hyperlegible Mono` (`tabular-nums`) for toolbar items, buttons, decklist, and counts.
-- **Top toolbar:** Equal-width flex boxes centered on `Browse`; dynamic review top-bar background matching the active card; 5-state Monokai Pro `Sync` indicator (White = synced, Blue = local only, Red = remote only, Purple = both, Yellow = full sync).
+- **Fonts.** Uses `Atkinson Hyperlegible Next` and `Atkinson Hyperlegible Mono` when installed, with fallback fonts. Toolbar items, buttons, and deck counts use monospaced numerals.
+- **Top toolbar.** Equal-width flex boxes center `Browse`, and the review top-bar background matches the active card.
+- **Five-state sync indicator.** The read-only `Sync` indicator uses the theme's text color when up to date, blue for local changes, red for remote changes, purple for changes on both sides, and yellow when a full one-way sync is required.
 - **Decklist & Reviewer:** Centered rounded decklist card with 4-digit zero-padded counts, hover-only reviewer counts & button intervals, and solid-colored Monokai Pro answer confirmation pills.
 
 ### 3. Shortcuts & Fullscreen Mode
