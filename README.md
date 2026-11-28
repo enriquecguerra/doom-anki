@@ -27,3 +27,16 @@ Personal opinionated Anki desktop configuration add-on (Monokai Pro/Light-inspir
 
 ## Settings
 Open **Tools → Doom Anki** for quick feature toggles, or edit `config.json` directly via **Tools → Add-ons → Doom Anki → Config**.
+
+## Installation
+
+In Anki Desktop, open **Tools → Add-ons → Get Add-ons** and enter `513671747`. You can also download `Doom_Anki.ankiaddon` from GitHub and use **Install from file**. [AnkiWeb listing](https://ankiweb.net/shared/info/513671747) · [GitHub releases](https://github.com/enriquecguerra/Doom-Anki/releases)
+
+## Contributors
+
+- [Henry (@enriquecguerra)](https://github.com/enriquecguerra) created and maintains the add-on.
+- OpenAI Codex assisted with code review, documentation, and release preparation.
+
+## License
+
+GNU Affero General Public License v3.0. [License text](LICENSE)
