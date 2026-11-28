@@ -7,7 +7,7 @@ import sys
 import time
 import urllib.request
 from urllib.parse import quote
-from typing import Any
+from typing import Any, Callable
 
 from aqt import gui_hooks, mw
 from aqt.qt import (
@@ -176,6 +176,8 @@ def _on_top_toolbar_did_redraw(toolbar: Any) -> None:
         eq = bool(cfg.get("equal_width_toolbar_items", True))
         toolbar.web.eval(_build_center_browse_js(mono, eq))
     _apply_sync_badge(_current_sync_state)
+    if mw is not None:
+        _sync_toolbar_bg_to_congrats(getattr(mw, "web", None))
 
 
 # --- 1b. Monospace 4-digit zero-padded counts (XXXX + XXXX + XXXX) + Atkinson Mono buttons ---
@@ -277,7 +279,7 @@ def _build_center_counts_js(mono_font: str) -> str:
 """
 
 
-_SAMPLE_CARD_BG_JS = r"""
+_SAMPLE_PAGE_BG_JS = r"""
 (function() {
     var els = [
         document.querySelector('.card'),
@@ -324,19 +326,62 @@ def _set_toolbar_surrounding_bg(color: str | None) -> None:
     mw.toolbar.web.eval(js)
 
 
+def _sync_toolbar_bg(
+    web: Any, is_current: Callable[[], bool], script: str = _SAMPLE_PAGE_BG_JS,
+) -> None:
+    if not is_current():
+        return
+
+    def apply(color: Any) -> None:
+        if is_current() and isinstance(color, str) and color.startswith("rgb("):
+            _set_toolbar_surrounding_bg(color)
+
+    web.evalWithCallback(script, apply)
+
+
 def _sync_toolbar_bg_to_card() -> None:
     if mw is None or str(getattr(mw, "state", "")) != "review":
         return
-    if not hasattr(mw, "reviewer") or mw.reviewer is None or not hasattr(mw.reviewer, "web"):
+    web = getattr(getattr(mw, "reviewer", None), "web", None)
+    if web is not None:
+        _sync_toolbar_bg(web, lambda: mw is not None and mw.state == "review")
+
+
+def _sync_toolbar_bg_to_congrats(web: Any) -> None:
+    # The deck-finished screen is a separate Svelte page in the main WebView.
+    if web is None:
         return
 
-    def _apply(color: Any) -> None:
-        if mw is None or str(getattr(mw, "state", "")) != "review":
-            return
-        if isinstance(color, str) and color.startswith("rgb("):
-            _set_toolbar_surrounding_bg(color)
+    def is_current() -> bool:
+        return (
+            mw is not None and mw.state == "overview" and web is mw.web
+            and web.url().path().rstrip("/") == "/congrats"
+        )
 
-    mw.reviewer.web.evalWithCallback(_SAMPLE_CARD_BG_JS, _apply)
+    if not is_current():
+        return
+    color = None
+    if _get_config().get("monokai_pro_theme", True):
+        color = "#2D2A2E" if theme_manager.night_mode else "#FAF4F2"
+    script = f"""
+(function() {{
+    if (window.location.pathname.replace(/\\/$/, '') !== '/congrats') return '';
+    var style = document.getElementById('doom-anki-congrats-canvas');
+    var color = {json.dumps(color)};
+    if (color) {{
+        if (!style) {{
+            style = document.createElement('style');
+            style.id = 'doom-anki-congrats-canvas';
+            document.head.appendChild(style);
+        }}
+        style.textContent = 'html:root, html:root body {{ background-color: ' + color + ' !important; }}';
+    }} else if (style) {{
+        style.remove();
+    }}
+    return {_SAMPLE_PAGE_BG_JS.strip()}
+}})();
+"""
+    _sync_toolbar_bg(web, is_current, script)
 
 
 def _on_reviewer_did_show_question(card: Any) -> None:
@@ -1176,7 +1221,16 @@ def _apply_qt_monokai_theme() -> None:
         _apply_all_titlebars()
 
 
+def _on_theme_did_change() -> None:
+    _apply_qt_monokai_theme()
+    if mw is not None:
+        _sync_toolbar_bg_to_congrats(getattr(mw, "web", None))
+
+
 def _on_webview_will_set_content(web_content: Any, context: Any) -> None:
+    # Standard overview HTML can replace Congrats without a screen change.
+    if mw is not None and context is getattr(mw, "overview", None) and context is not None:
+        _set_toolbar_surrounding_bg(None)
     cfg = _get_config()
     web_content.head += _bundled_fonts_css
     sans = str(cfg.get("ui_font_sans", "Atkinson Hyperlegible Next")).strip()
@@ -1947,12 +2001,14 @@ def _init() -> None:
     gui_hooks.reviewer_did_answer_card.append(_on_reviewer_did_answer_card)
     gui_hooks.reviewer_did_answer_card.append(_on_reviewer_did_answer_card_sync)
     gui_hooks.webview_will_set_content.append(_on_webview_will_set_content)
+    if hasattr(gui_hooks, "webview_did_inject_style_into_page"):
+        gui_hooks.webview_did_inject_style_into_page.append(_sync_toolbar_bg_to_congrats)
     gui_hooks.state_shortcuts_will_change.append(_on_shortcuts_will_change)
     gui_hooks.state_did_change.append(_on_state_did_change)
     if hasattr(gui_hooks, "sync_did_finish"):
         gui_hooks.sync_did_finish.append(_on_sync_did_finish)
     if hasattr(gui_hooks, "theme_did_change"):
-        gui_hooks.theme_did_change.append(_apply_qt_monokai_theme)
+        gui_hooks.theme_did_change.append(_on_theme_did_change)
     gui_hooks.profile_did_open.append(_apply_qt_monokai_theme)
     gui_hooks.profile_did_open.append(_apply_window_identity)
     gui_hooks.profile_did_open.append(_on_profile_did_open_sync)
