@@ -39,6 +39,11 @@ Open **Tools → Doom Anki** to configure the add-on:
 
 A fresh installation restores Anki’s saved window geometry and deck folds. Until a bar layout has been saved for a view, windowed views start with all bars visible and fullscreen views start with all bars hidden.
 
+## Roadmap
+
+- Replace layout dropdowns with a visual selector so users can scan layouts and choose one directly.
+- Make the menu-bar toggle shortcut configurable, with a solo Alt tap as the default.
+
 ## Installation
 
 In Anki Desktop, open **Tools → Add-ons → Get Add-ons** and enter `513671747`. You can also download `Doom_Anki.ankiaddon` from GitHub and use **Install from file**. [AnkiWeb listing](https://ankiweb.net/shared/info/513671747) · [GitHub releases](https://github.com/enriquecguerra/Doom-Anki/releases)
