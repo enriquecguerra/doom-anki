@@ -39,6 +39,10 @@ _fullscreen_shortcuts: list[QShortcut] = []
 _reset_size_shortcut: QShortcut | None = None
 _toggle_bars_shortcut: QShortcut | None = None
 _manual_bars_hidden: bool | None = None
+_windowed_menubar_shown = True
+_review_menubar_override: bool | None = None
+_fullscreen_menubar_override: bool | None = None
+_startup_layout_applied = False
 _was_maximized_before_fullscreen: bool = False
 _fullscreen_hover_timer: QTimer | None = None
 _titlebar_filter: QObject | None = None
@@ -1293,13 +1297,14 @@ def _bars_should_be_hidden() -> bool:
     if mw is None:
         return False
     cfg = _get_config()
+    state = getattr(mw, "state", "")
+    if state == "review" and _manual_bars_hidden is not None:
+        return _manual_bars_hidden
     if mw.isFullScreen() and cfg.get("hide_bars_in_fullscreen", True):
+        if state in ("deckBrowser", "overview") and cfg.get("keep_bars_on_fullscreen_deck_screens", False):
+            return False
         return True
-    if str(getattr(mw, "state", "")) == "review":
-        if _manual_bars_hidden is not None:
-            return _manual_bars_hidden
-        return bool(cfg.get("hide_bars_in_review", False))
-    return False
+    return state == "review" and bool(cfg.get("hide_bars_in_review", False))
 
 
 def _poll_fullscreen_hover() -> None:
@@ -1386,16 +1391,40 @@ def _set_menubar_shown(shown: bool) -> None:
     mb.setMaximumHeight(16777215 if shown else 0)
 
 
+def _sync_menubar_visibility(cfg: dict[str, Any]) -> None:
+    shown = _windowed_menubar_shown
+    if getattr(mw, "state", "") == "review" and cfg.get("hide_menubar_in_review", False):
+        shown = bool(_review_menubar_override)
+    if mw.isFullScreen():
+        if _fullscreen_menubar_override is not None:
+            shown = _fullscreen_menubar_override
+        elif cfg.get("hide_menubar_in_fullscreen", True):
+            shown = False
+    _set_menubar_shown(shown)
+
+
+def _toggle_menubar() -> None:
+    global _windowed_menubar_shown, _review_menubar_override, _fullscreen_menubar_override
+    cfg = _get_config()
+    shown = not _is_menubar_shown()
+    if mw.isFullScreen():
+        _fullscreen_menubar_override = shown
+    elif mw.state == "review" and cfg.get("hide_menubar_in_review", False):
+        _review_menubar_override = shown
+    else:
+        _windowed_menubar_shown = shown
+    _sync_menubar_visibility(cfg)
+
+
 def _sync_bars_visibility() -> None:
     if mw is None:
         return
-    cfg = _get_config()
+    _sync_menubar_visibility(_get_config())
+    _sync_webview_bars()
+
+
+def _sync_webview_bars() -> None:
     hidden = _bars_should_be_hidden()
-    if mw.menuBar() is not None:
-        if mw.isFullScreen() and cfg.get("hide_menubar_in_fullscreen", True):
-            _set_menubar_shown(False)
-        elif not cfg.get("auto_hide_menubar", True):
-            _set_menubar_shown(True)
     if hasattr(mw, "toolbarWeb") and mw.toolbarWeb is not None:
         mw.toolbarWeb.setVisible(not hidden)
     if hasattr(mw, "bottomWeb") and mw.bottomWeb is not None:
@@ -1414,12 +1443,10 @@ def _cancel_alt_menubar_toggle() -> None:
 def _toggle_bars_manual() -> None:
     global _manual_bars_hidden
     _cancel_alt_menubar_toggle()
-    if mw is None:
-        return
-    if str(getattr(mw, "state", "")) != "review":
+    if mw is None or mw.state != "review":
         return
     _manual_bars_hidden = not _bars_should_be_hidden()
-    _sync_bars_visibility()
+    _sync_webview_bars()
 
 
 def _toggle_fullscreen() -> None:
@@ -1440,8 +1467,12 @@ def _toggle_fullscreen() -> None:
 
 
 def _on_state_did_change(new_state: Any, old_state: Any) -> None:
+    global _manual_bars_hidden, _review_menubar_override
     if mw is None:
         return
+    if new_state == "review" and old_state != "review":
+        _manual_bars_hidden = None
+        _review_menubar_override = None
     if str(new_state) != "review":
         _set_toolbar_surrounding_bg(None)
     _sync_bars_visibility()
@@ -1466,6 +1497,34 @@ def _reset_window_size() -> None:
         x = avail.x() + max(0, (avail.width() - w) // 2)
         y = avail.y() + max(0, (avail.height() - h) // 2)
         mw.move(x, y)
+
+
+def _apply_startup_deck_folding(col: Any) -> None:
+    mode = _get_config().get("startup_deck_folding", "remember")
+    if mode not in ("collapse", "expand"):
+        return
+
+    from anki.decks import DeckCollapseScope
+
+    decks = col.decks.all()
+    parent_names = {
+        deck["name"].rpartition("::")[0].casefold()
+        for deck in decks
+        if "::" in deck["name"]
+    }
+    collapsed = mode == "collapse"
+    for deck in decks:
+        if deck["name"].casefold() in parent_names and bool(deck["collapsed"]) != collapsed:
+            col.decks.set_collapsed(deck["id"], collapsed, DeckCollapseScope.REVIEWER)
+
+
+def _apply_startup_layout() -> None:
+    global _startup_layout_applied
+    if _startup_layout_applied:
+        return
+    _startup_layout_applied = True
+    if _get_config().get("center_window_on_startup", False):
+        _reset_window_size()
 
 
 def _bind_alt_shortcut(key_str: str, callback: Any) -> None:
@@ -1534,9 +1593,16 @@ class _AltMenuBarFilter(QObject):
         return False
 
     def eventFilter(self, obj: Any, event: Any) -> bool:
+        global _fullscreen_menubar_override, _manual_bars_hidden
         if mw is None or event is None:
             return False
         etype = event.type()
+        if etype == QEvent.Type.WindowStateChange and obj is mw:
+            was_fullscreen = bool(event.oldState() & Qt.WindowState.WindowFullScreen)
+            if was_fullscreen != mw.isFullScreen():
+                _fullscreen_menubar_override = None
+                _manual_bars_hidden = None
+                QTimer.singleShot(0, _sync_bars_visibility)
         if etype in (QEvent.Type.Shortcut, QEvent.Type.ShortcutOverride):
             if self._alt_pressed:
                 self._other_key_pressed = True
@@ -1590,21 +1656,18 @@ class _AltMenuBarFilter(QObject):
                 self._alt_pressed = False
                 self._other_key_pressed = False
                 if should_toggle:
-                    _set_menubar_shown(not _is_menubar_shown())
+                    _toggle_menubar()
                     return True
         elif etype == QEvent.Type.MouseButtonPress and self._alt_pressed:
             self._other_key_pressed = True
         return False
 
 
-def _setup_auto_hide_menubar() -> None:
+def _setup_menubar() -> None:
     global _alt_menubar_filter
     if mw is None:
         return
-    cfg = _get_config()
-    _set_menubar_shown(not (mw.isFullScreen() and cfg.get("hide_menubar_in_fullscreen", True)))
-    if not cfg.get("auto_hide_menubar", True):
-        return
+    _sync_menubar_visibility(_get_config())
     app = QApplication.instance()
     if app is not None and _alt_menubar_filter is None:
         _alt_menubar_filter = _AltMenuBarFilter(app)
@@ -1940,6 +2003,7 @@ def _open_doom_settings() -> None:
     def _on_saved(_cfg: dict[str, Any]) -> None:
         _apply_qt_monokai_theme()
         _apply_window_identity()
+        _sync_bars_visibility()
         if mw is not None and hasattr(mw, "toolbar") and mw.toolbar is not None:
             _on_top_toolbar_did_redraw(mw.toolbar)
 
@@ -2009,12 +2073,14 @@ def _init() -> None:
         gui_hooks.sync_did_finish.append(_on_sync_did_finish)
     if hasattr(gui_hooks, "theme_did_change"):
         gui_hooks.theme_did_change.append(_on_theme_did_change)
+    gui_hooks.collection_did_load.append(_apply_startup_deck_folding)
+    gui_hooks.profile_did_open.append(_apply_startup_layout)
     gui_hooks.profile_did_open.append(_apply_qt_monokai_theme)
     gui_hooks.profile_did_open.append(_apply_window_identity)
     gui_hooks.profile_did_open.append(_on_profile_did_open_sync)
     _apply_qt_monokai_theme()
     _setup_window_identity()
-    _setup_auto_hide_menubar()
+    _setup_menubar()
     _setup_fullscreen_shortcuts()
     # Register Tools -> Doom Anki alphabetically after Preferences
     from aqt.qt import QAction

@@ -24,20 +24,15 @@ Personal opinionated Anki desktop configuration add-on (Monokai Pro/Light-inspir
 - **`Z`:** Undo in `review`, `overview`, and `deckBrowser` (ignored while typing in text inputs).
 - **`Alt` (solo tap):** The menu bar starts visible in windowed mode. Tap `Alt` to show or hide it. Clicking elsewhere keeps your choice.
 - **`Alt+Enter`:** Fullscreen with hidden bars and top/bottom edge hover-to-reveal.
-- **`Alt+B`:** Toggle top/bottom bars in windowed mode.
+- **`Alt+B`:** Toggle the toolbar and bottom buttons during review. Use solo Alt for the menu bar. The top and bottom bars return to your defaults when you re-enter review or toggle fullscreen.
 - **`Alt+0`:** Reset window to centered `667 × 570`.
 
 ## Settings
-Open **Tools → Doom Anki** for quick feature toggles, or edit `config.json` directly via **Tools → Add-ons → Doom Anki → Config**.
+Open **Tools → Doom Anki** to set the Alt+0 window size, choose whether Anki starts in that centered layout, and choose which bars start hidden in the reviewer. By default, Anki restores its previous window geometry and all three bars start visible during windowed review. Enable **Keep bars visible on fullscreen deck screens** to keep the toolbar and bottom buttons visible in the deck list, overview, and finished-deck screen. Under **Deck folders on startup**, choose whether to restore the last fold state (Anki’s default), collapse all folders, or expand all folders. Advanced settings are available via **Tools → Add-ons → Doom Anki → Config**.
 
 ## Installation
 
 In Anki Desktop, open **Tools → Add-ons → Get Add-ons** and enter `513671747`. You can also download `Doom_Anki.ankiaddon` from GitHub and use **Install from file**. [AnkiWeb listing](https://ankiweb.net/shared/info/513671747) · [GitHub releases](https://github.com/enriquecguerra/Doom-Anki/releases)
-
-## Contributors
-
-- [Henry (@enriquecguerra)](https://github.com/enriquecguerra) created and maintains the add-on.
-- OpenAI Codex assisted with code review, documentation, and release preparation.
 
 ## License
 
@@ -45,3 +40,5 @@ GNU Affero General Public License v3.0. [License text](LICENSE)
 
 The bundled fonts are distributed under the SIL Open Font License 1.1.
 [Atkinson Hyperlegible Next license](assets/fonts/atkinson-next/OFL.txt) · [Atkinson Hyperlegible Mono license](assets/fonts/atkinson-mono/OFL.txt)
+
+> This project was created by Enrique C. Guerra with the assistance of agentic AI.
