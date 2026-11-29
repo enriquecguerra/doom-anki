@@ -18,17 +18,26 @@ Personal opinionated Anki desktop configuration add-on (Monokai Pro/Light-inspir
 - **Fonts.** Bundles `Atkinson Hyperlegible Next` and `Atkinson Hyperlegible Mono`, including their variable-weight italics. No system font installation is required. Toolbar items, buttons, and deck counts use monospaced numerals.
 - **Top toolbar.** Equal-width flex boxes center `Browse`, and the review top-bar background matches the active card.
 - **Five-state sync indicator.** The read-only `Sync` indicator uses the theme's text color when up to date, blue for local changes, red for remote changes, purple for changes on both sides, and yellow when a full one-way sync is required.
-- **Decklist & Reviewer:** Centered rounded decklist card with 4-digit zero-padded counts, hover-only reviewer counts & button intervals, and solid-colored Monokai Pro answer confirmation pills.
+- **Decklist & Reviewer:** Centered rounded decklist card with 4-digit zero-padded counts, hover-only reviewer counts & button intervals, and solid-colored Monokai Pro answer confirmation pills. Counts above 9,999 display as `>9999`.
 
 ### 3. Shortcuts & Fullscreen Mode
-- **`Z`:** Undo in `review`, `overview`, and `deckBrowser` (ignored while typing in text inputs).
+- **`Z`:** Extra Undo shortcut in the reviewer, deck overview, and deck list. Anki’s built-in Undo shortcuts still work.
 - **`Alt` (solo tap):** The menu bar starts visible in windowed mode. Tap `Alt` to show or hide it. Clicking elsewhere keeps your choice.
 - **`Alt+Enter`:** Fullscreen with hidden bars and top/bottom edge hover-to-reveal.
 - **`Alt+B`:** Toggle the toolbar and bottom buttons during review. Use solo Alt for the menu bar. The top and bottom bars return to your defaults when you re-enter review or toggle fullscreen.
-- **`Alt+0`:** Reset window to centered `667 × 570`.
+- **`Alt+0`:** Apply the configured window size and position. The default is centered at `667 × 570`.
 
 ## Settings
-Open **Tools → Doom Anki** to set the Alt+0 window size, choose whether Anki starts in that centered layout, and choose which bars start hidden in the reviewer. By default, Anki restores its previous window geometry and all three bars start visible during windowed review. Enable **Keep bars visible on fullscreen deck screens** to keep the toolbar and bottom buttons visible in the deck list, overview, and finished-deck screen. Under **Deck folders on startup**, choose whether to restore the last fold state (Anki’s default), collapse all folders, or expand all folders. Advanced settings are available via **Tools → Add-ons → Doom Anki → Config**.
+
+Open **Tools → Doom Anki** to configure the add-on:
+
+- **Window.** Choose how Anki opens and how Alt+0 places it. The preview shows the current screen, requested window size, and top-left origin. Custom X/Y offsets only appear when you choose a custom position. The tab also controls how deck folders start.
+- **Deck and review.** Set the menu bar, toolbar pill, and bottom buttons independently under **Windowed** and **Fullscreen**, or choose **Restore last set**. Edge hover and reviewer counts and answer intervals on hover have separate controls.
+- **Shortcuts.** Change the bindings for extra Undo, review controls, fullscreen, and window layout. Tap Alt by itself to toggle the menu bar.
+- **Appearance.** Set the window title and icon, UI and monospace font families, count typography, and answer confirmation pills under **General**. **Page text and menu bar** applies the UI font to text in Anki’s built-in browser panels, such as the deck list and review cards, and to the menu bar when the Doom Anki theme is on. Card templates can set their own fonts. **Across the UI** also applies the UI font to settings, dialogs, toolbar labels, and standard buttons. Use monospace or regular text with optional leading zeros. **Theme colors** shows deck and reviewer previews for the light and dark palettes and lets you edit the four reviewer rating colors. The reviewer preview uses the deck background as an example. Deck colors include the selected-deck highlight and the New, Learn, and Due counts. The Sync palette sits below the theme swatches, and its preview follows the toolbar pill color. The review card still determines the color around the toolbar.
+- **Settings.** Export a JSON backup, import it into the editor, or load the shipped defaults after confirmation. Imported or reset settings take effect when you click **Save Settings**.
+
+A fresh installation restores Anki’s saved window geometry and deck folds. Until a bar layout has been saved for a view, windowed views start with all bars visible and fullscreen views start with all bars hidden.
 
 ## Installation
 

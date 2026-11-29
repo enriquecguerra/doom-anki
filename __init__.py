@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import json
 import pathlib
+import re
 import sys
 import time
 import urllib.request
@@ -16,6 +17,7 @@ from aqt.qt import (
     QDialog,
     QEasingCurve,
     QEvent,
+    QFont,
     QFontDatabase,
     QGraphicsOpacityEffect,
     QIcon,
@@ -36,12 +38,16 @@ from aqt.theme import theme_manager
 
 
 _fullscreen_shortcuts: list[QShortcut] = []
+_undo_shortcut: QShortcut | None = None
 _reset_size_shortcut: QShortcut | None = None
 _toggle_bars_shortcut: QShortcut | None = None
-_manual_bars_hidden: bool | None = None
-_windowed_menubar_shown = True
-_review_menubar_override: bool | None = None
-_fullscreen_menubar_override: bool | None = None
+_manual_controls: tuple[bool, bool] | None = None
+_menubar_overrides: dict[str, bool] = {}
+_VIEW_BAR_LAYOUTS = {
+    "visible": (True, True, True),
+    "hidden": (False, False, False),
+    "controls": (False, True, True),
+}
 _startup_layout_applied = False
 _was_maximized_before_fullscreen: bool = False
 _fullscreen_hover_timer: QTimer | None = None
@@ -94,6 +100,92 @@ def _register_bundled_fonts() -> None:
     _bundled_fonts_css = "<style>" + "\n".join(faces) + "</style>"
 
 
+_BAR_NAMES = ("menu", "toolbar", "bottom")
+_WINDOW_ANCHORS = {
+    "top-left": (0, 0), "top": (1, 0), "top-right": (2, 0),
+    "left": (0, 1), "center": (1, 1), "right": (2, 1),
+    "bottom-left": (0, 2), "bottom": (1, 2), "bottom-right": (2, 2),
+}
+_THEME_DEFAULTS = {
+    "light": {"canvas": "#FAF4F2", "chrome": "#EDE7E5", "text": "#29242A",
+              "muted": "#706B6E", "controls": "#E0DAD9", "accent": "#1C8CA8"},
+    "dark": {"canvas": "#2D2A2E", "chrome": "#221F22", "text": "#FCFCFA",
+             "muted": "#C1C0C0", "controls": "#403E41", "accent": "#78DCE8"},
+}
+_DECK_COLOR_DEFAULTS = {
+    "light": {"selected": "#FAF4F2", "new": "#1C8CA8", "learn": "#E14775", "due": "#269D69"},
+    "dark": {"selected": "#2D2A2E", "new": "#78DCE8", "learn": "#FF6188", "due": "#A9DC76"},
+}
+_SYNC_DEFAULTS = {
+    "light": {"synced": "#29242A", "local": "#1C8CA8", "remote": "#E14775",
+              "both": "#7058BE", "full": "#B58900"},
+    "dark": {"synced": "#FCFCFA", "local": "#78DCE8", "remote": "#FF6188",
+             "both": "#AB9DF2", "full": "#FFD866"},
+}
+_RATING_DEFAULTS = {
+    "light": {"again": "#E14775", "hard": "#E16032", "good": "#269D69", "easy": "#1C8CA8"},
+    "dark": {"again": "#FF6188", "hard": "#FC9867", "good": "#A9DC76", "easy": "#78DCE8"},
+}
+_RATING_FILL_ALPHA = {"dark": 0.14, "light": 0.12}
+_RATING_BORDER_ALPHA = 0.45
+
+_native_ui_font: QFont | None = None
+_native_window_icon: QIcon | None = None
+_native_window_title: str | None = None
+
+
+def _configured_colors(cfg: dict[str, Any], key: str, mode: str, defaults: dict[str, str]) -> dict[str, str]:
+    custom = (cfg.get(key) or {}).get(mode, {})
+    return {
+        role: value if isinstance(value := custom.get(role), str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value)
+        else default
+        for role, default in defaults.items()
+    }
+
+
+def _theme_css(css: str, cfg: dict[str, Any]) -> str:
+    mode = "dark" if theme_manager.night_mode else "light"
+    defaults = _THEME_DEFAULTS[mode]
+    colors = _configured_colors(cfg, "theme_colors", mode, defaults)
+    replacements = {defaults[role]: value for role, value in colors.items() if value != defaults[role]}
+    return re.sub(r"#[0-9a-fA-F]{6}\b", lambda match: replacements.get(match[0].upper(), match[0]), css)
+
+
+def _ui_sans(cfg: dict[str, Any]) -> str:
+    name = str(cfg.get("ui_font_sans", "Atkinson Hyperlegible Next")).strip()
+    if name and not any(char in "<>" or ord(char) < 32 for char in name):
+        return name
+    return "Atkinson Hyperlegible Next"
+
+
+def _ui_mono(cfg: dict[str, Any]) -> str:
+    name = str(cfg.get("ui_font_mono", "Atkinson Hyperlegible Mono")).strip()
+    if name and not any(char in "<>" or ord(char) < 32 for char in name):
+        return name
+    return "Atkinson Hyperlegible Mono"
+
+
+def _mono_font_stack(name: str) -> str:
+    return f'{json.dumps(name, ensure_ascii=False)}, ui-monospace, Consolas, monospace'
+
+
+def _ui_font_stack(cfg: dict[str, Any]) -> str:
+    return f'{json.dumps(_ui_sans(cfg), ensure_ascii=False)}, system-ui, sans-serif'
+
+
+def _wide_ui_font(cfg: dict[str, Any]) -> str | None:
+    return _ui_font_stack(cfg) if cfg.get("ui_font_scope", "all") == "all" else None
+
+
+def _count_format(cfg: dict[str, Any], view: str) -> tuple[bool, int]:
+    legacy = "center_counts_on_learn" if view == "review" else "center_decklist_on_browse"
+    monospace = bool(cfg.get(f"{view}_counts_monospace", cfg.get(legacy, True)))
+    digits = int(cfg.get(f"{view}_count_digits", 4 if cfg.get(legacy, True) else 0))
+    if not cfg.get(f"{view}_counts_leading_zeros", True):
+        digits = 0
+    return monospace, max(0, min(5, digits))
+
+
 def _get_config() -> dict[str, Any]:
     if mw is None:
         return {}
@@ -102,8 +194,8 @@ def _get_config() -> dict[str, Any]:
 
 # --- 1. Equal-width Atkinson Mono boxes + pixel-exact centering of Browse in the top toolbar ---
 
-def _build_center_browse_js(mono_font: str, equal_boxes: bool) -> str:
-    mono_css = f"'{mono_font}', ui-monospace, 'Cascadia Mono', Consolas, monospace"
+def _build_center_browse_js(mono_font: str, equal_boxes: bool, ui_font: str | None = None) -> str:
+    mono_css = ui_font or _mono_font_stack(mono_font)
     eq_flag = "true" if equal_boxes else "false"
     return f"""
 (function() {{
@@ -175,10 +267,9 @@ def _build_center_browse_js(mono_font: str, equal_boxes: bool) -> str:
 
 def _on_top_toolbar_did_redraw(toolbar: Any) -> None:
     cfg = _get_config()
-    if cfg.get("center_toolbar_on_browse", True) and hasattr(toolbar, "web"):
-        mono = str(cfg.get("ui_font_mono", "Atkinson Hyperlegible Mono"))
-        eq = bool(cfg.get("equal_width_toolbar_items", True))
-        toolbar.web.eval(_build_center_browse_js(mono, eq))
+    if hasattr(toolbar, "web"):
+        mono = _ui_mono(cfg)
+        toolbar.web.eval(_build_center_browse_js(mono, True, _wide_ui_font(cfg)))
     _apply_sync_badge(_current_sync_state)
     if mw is not None:
         _sync_toolbar_bg_to_congrats(getattr(mw, "web", None))
@@ -186,18 +277,24 @@ def _on_top_toolbar_did_redraw(toolbar: Any) -> None:
 
 # --- 1b. Monospace 4-digit zero-padded counts (XXXX + XXXX + XXXX) + Atkinson Mono buttons ---
 
-def _build_center_counts_js(mono_font: str) -> str:
-    mono_css = f"'{mono_font}', ui-monospace, 'Cascadia Mono', Consolas, monospace"
+def _build_center_counts_js(mono_font: str, monospace: bool, digits: int, ui_font: str | None = None) -> str:
+    mono_css = _mono_font_stack(mono_font)
+    normal = ui_font or "system-ui, sans-serif"
     return f"""
 (function() {{
-    var MONO = {mono_css!r};
+    var MONO = {json.dumps(ui_font or mono_css)};
+    var COUNT_FONT = {json.dumps(mono_css if monospace else normal)};
+    var DIGITS = {digits};
+    window.__doomReviewerCounts = {{font: COUNT_FONT, digits: DIGITS}};
 
     function padCountEl(el, digits) {{
         if (!el) return;
         var target = el.querySelector('u') || el;
         var raw = (target.textContent || '').trim();
-        if (/^\\d+$/.test(raw) && raw.length < digits) {{
-            target.textContent = raw.padStart(digits, '0');
+        if (/^\\d+$/.test(raw)) {{
+            var count = raw.replace(/^0+(?=\\d)/, '');
+            var next = count.length > 4 ? '>9999' : count.padStart(digits, '0');
+            if (next !== raw) target.textContent = next;
         }}
     }}
 
@@ -240,11 +337,12 @@ def _build_center_counts_js(mono_font: str) -> str:
 
         // 2. Format counts as monospace XXXX + XXXX + XXXX at Anki's natural default font size
         if (stat && newEl && learnEl && revEl) {{
-            padCountEl(newEl, 4);
-            padCountEl(learnEl, 4);
-            padCountEl(revEl, 4);
-
-            stat.style.setProperty('font-family', MONO, 'important');
+            var format = window.__doomReviewerCounts;
+            for (var count of [newEl, learnEl, revEl]) {{
+                padCountEl(count, format.digits);
+                count.style.setProperty('font-family', format.font, 'important');
+            }}
+            stat.style.setProperty('font-family', format.font, 'important');
             stat.style.setProperty('font-variant-numeric', 'tabular-nums', 'important');
             stat.style.setProperty('white-space', 'nowrap', 'important');
 
@@ -366,7 +464,8 @@ def _sync_toolbar_bg_to_congrats(web: Any) -> None:
         return
     color = None
     if _get_config().get("monokai_pro_theme", True):
-        color = "#2D2A2E" if theme_manager.night_mode else "#FAF4F2"
+        mode = "dark" if theme_manager.night_mode else "light"
+        color = _configured_colors(_get_config(), "theme_colors", mode, _THEME_DEFAULTS[mode])["canvas"]
     script = f"""
 (function() {{
     if (window.location.pathname.replace(/\\/$/, '') !== '/congrats') return '';
@@ -390,10 +489,9 @@ def _sync_toolbar_bg_to_congrats(web: Any) -> None:
 
 def _on_reviewer_did_show_question(card: Any) -> None:
     cfg = _get_config()
-    if cfg.get("center_counts_on_learn", True):
-        if mw and hasattr(mw, "reviewer") and hasattr(mw.reviewer, "bottom"):
-            mono = str(cfg.get("ui_font_mono", "Atkinson Hyperlegible Mono"))
-            mw.reviewer.bottom.web.eval(_build_center_counts_js(mono))
+    if mw and hasattr(mw, "reviewer") and hasattr(mw.reviewer, "bottom"):
+        mono = _ui_mono(cfg)
+        mw.reviewer.bottom.web.eval(_build_center_counts_js(mono, *_count_format(cfg, "review"), _wide_ui_font(cfg)))
     _sync_toolbar_bg_to_card()
     QTimer.singleShot(50, _sync_toolbar_bg_to_card)
 
@@ -406,6 +504,14 @@ def _on_reviewer_did_show_answer(card: Any) -> None:
 
 _CENTER_DECKLIST_JS = r"""
 (function() {
+    window.__doomDeckDigits = DOOM_COUNT_DIGITS;
+    function padCount(el) {
+        var raw = (el.textContent || '').trim();
+        if (!/^\d+$/.test(raw)) return;
+        var count = raw.replace(/^0+(?=\d)/, '');
+        var next = count.length > 4 ? '>9999' : count.padStart(window.__doomDeckDigits, '0');
+        if (next !== raw) el.textContent = next;
+    }
     function formatDeckTable(tbl) {
         // 1. Reduce excessive monospace indentation (Anki uses 6 &nbsp; per nesting level)
         var deckCells = tbl.querySelectorAll('td.decktd');
@@ -421,7 +527,7 @@ _CENTER_DECKLIST_JS = r"""
             dc.setAttribute('data-henry-indent', '1');
         }
 
-        // 2. Zero-pad all deck counts to 4 digits (e.g. 0000, 0001, 0044, 3968)
+        // 2. Format deck counts using the selected minimum digit count.
         // Anki marks 0 as .zero-count (gray) and non-zero as .new-count / .learn-count / .review-count (blue/red/green)
         var countCells = tbl.querySelectorAll('tr.deck td[align="end"]');
         for (var c = 0; c < countCells.length; c++) {
@@ -429,16 +535,10 @@ _CENTER_DECKLIST_JS = r"""
             var spans = cell.querySelectorAll('span:not(.bury-count)');
             if (spans.length > 0) {
                 for (var s = 0; s < spans.length; s++) {
-                    var raw = (spans[s].textContent || '').trim();
-                    if (/^\d+$/.test(raw) && raw.length < 4) {
-                        spans[s].textContent = raw.padStart(4, '0');
-                    }
+                    padCount(spans[s]);
                 }
             } else {
-                var rawCell = (cell.textContent || '').trim();
-                if (/^\d+$/.test(rawCell) && rawCell.length < 4) {
-                    cell.textContent = rawCell.padStart(4, '0');
-                }
+                padCount(cell);
             }
         }
     }
@@ -517,10 +617,8 @@ _CENTER_DECK_BOTTOM_JS = r"""
 
 def _on_deck_browser_did_render(deck_browser: Any) -> None:
     cfg = _get_config()
-    if not cfg.get("center_decklist_on_browse", True):
-        return
     if hasattr(deck_browser, "web"):
-        deck_browser.web.eval(_CENTER_DECKLIST_JS)
+        deck_browser.web.eval(_CENTER_DECKLIST_JS.replace("DOOM_COUNT_DIGITS", str(_count_format(cfg, "deck")[1])))
     if hasattr(deck_browser, "bottom") and hasattr(deck_browser.bottom, "web"):
         deck_browser.bottom.web.eval(_CENTER_DECK_BOTTOM_JS)
 
@@ -709,11 +807,35 @@ body:not(.nightMode).fancy:not(.flat) .toolbar {
 """
 
 
-def _build_deckbrowser_css(mono_font: str) -> str:
+def _build_deckbrowser_css(mono_font: str, monospace: bool, themed: bool, ui_font: str | None = None) -> str:
+    mono = _mono_font_stack(mono_font)
+    count_font = mono if monospace else ui_font or "system-ui, sans-serif"
+    colors = """
+body.nightMode .zero-count {
+    color: #727072 !important;
+}
+body.nightMode.fancy table {
+    background: #221F22 !important;
+    border: none !important;
+}
+body.nightMode tr:hover:not(.top-level-drag-row) td {
+    background: #2D2A2E !important;
+}
+body:not(.nightMode).fancy table {
+    background: #EDE7E5 !important;
+    border: none !important;
+}
+body:not(.nightMode) tr:hover:not(.top-level-drag-row) td {
+    background: #FAF4F2 !important;
+}
+"""
     return f"""
 <style id="henry-deckbrowser-style">
+table + br:has(+ #studiedToday) {{ display: none; }}
+/* The fancy toolbar's web view extends 5px below the pill. */
+body.fancy #studiedToday {{ margin-block-start: calc(2em + 5px); }}
 table, th, td, a.deck, .count, .collapse {{
-    font-family: '{mono_font}', ui-monospace, 'Cascadia Mono', Consolas, monospace !important;
+    font-family: {ui_font or mono} !important;
     font-variant-numeric: tabular-nums !important;
 }}
 th {{
@@ -722,31 +844,24 @@ th {{
 th:first-child, td.decktd, a.deck {{
     text-align: left !important;
 }}
-th.count, tr.deck td[align="end"] {{
+th.count, tr.deck td[align="end"], tr.deck td[align="end"] span {{
+    font-family: {count_font} !important;
     text-align: center !important;
-    min-width: 5em !important;
 }}
-body.nightMode .zero-count {{
-    color: #727072 !important;
-}}
-body.nightMode.fancy table {{
-    background: #221F22 !important;
-    border: none !important;
-}}
-body.nightMode .current td,
-body.nightMode tr:hover:not(.top-level-drag-row) td {{
-    background: #2D2A2E !important;
-}}
-body:not(.nightMode).fancy table {{
-    background: #EDE7E5 !important;
-    border: none !important;
-}}
-body:not(.nightMode) .current td,
-body:not(.nightMode) tr:hover:not(.top-level-drag-row) td {{
-    background: #FAF4F2 !important;
-}}
+th.count, tr.deck td[align="end"] {{ min-width: 5em !important; }}
+{colors if themed else ""}
 </style>
 """
+
+
+def _deck_colors_css(cfg: dict[str, Any]) -> str:
+    rules = []
+    for mode, body in (("dark", "body.nightMode"), ("light", "body:not(.nightMode)")):
+        colors = _configured_colors(cfg, "deck_colors", mode, _DECK_COLOR_DEFAULTS[mode])
+        rules.append(f"{body} tr.deck.current td {{background: {colors['selected']} !important;}}")
+        for role, css_class in (("new", "new-count"), ("learn", "learn-count"), ("due", "review-count")):
+            rules.append(f"{body} tr.deck .{css_class} {{color: {colors[role]} !important;}}")
+    return "<style>" + "\n".join(rules) + "</style>"
 
 
 _BOTTOMBAR_MONOKAI_CSS = """
@@ -766,123 +881,28 @@ body:not(.nightMode) {
     border: none !important;
 }
 
-/* Monokai Pro Answer Buttons (Dark) */
-body.nightMode button[data-ease="1"] {
-    color: #FF6188 !important;
-    background: rgba(255, 97, 136, 0.14) !important;
-    border: 1px solid rgba(255, 97, 136, 0.45) !important;
-}
-body.nightMode button[data-ease="1"]:hover {
-    color: #19181A !important;
-    background: #FF6188 !important;
-    border-color: #FF6188 !important;
-}
-body.nightMode button[data-ease="1"] .nobold,
-body.nightMode button[data-ease="1"]:hover .nobold {
-    color: #FF6188 !important;
-}
-body.nightMode button[data-ease="2"] {
-    color: #FC9867 !important;
-    background: rgba(252, 152, 103, 0.14) !important;
-    border: 1px solid rgba(252, 152, 103, 0.45) !important;
-}
-body.nightMode button[data-ease="2"]:hover {
-    color: #19181A !important;
-    background: #FC9867 !important;
-    border-color: #FC9867 !important;
-}
-body.nightMode button[data-ease="2"] .nobold,
-body.nightMode button[data-ease="2"]:hover .nobold {
-    color: #FC9867 !important;
-}
-body.nightMode button[data-ease="3"] {
-    color: #A9DC76 !important;
-    background: rgba(169, 220, 118, 0.14) !important;
-    border: 1px solid rgba(169, 220, 118, 0.45) !important;
-}
-body.nightMode button[data-ease="3"]:hover {
-    color: #19181A !important;
-    background: #A9DC76 !important;
-    border-color: #A9DC76 !important;
-}
-body.nightMode button[data-ease="3"] .nobold,
-body.nightMode button[data-ease="3"]:hover .nobold {
-    color: #A9DC76 !important;
-}
-body.nightMode button[data-ease="4"] {
-    color: #78DCE8 !important;
-    background: rgba(120, 220, 232, 0.14) !important;
-    border: 1px solid rgba(120, 220, 232, 0.45) !important;
-}
-body.nightMode button[data-ease="4"]:hover {
-    color: #19181A !important;
-    background: #78DCE8 !important;
-    border-color: #78DCE8 !important;
-}
-body.nightMode button[data-ease="4"] .nobold,
-body.nightMode button[data-ease="4"]:hover .nobold {
-    color: #78DCE8 !important;
-}
-
-/* Monokai Pro Answer Buttons (Light) */
-body:not(.nightMode) button[data-ease="1"] {
-    color: #E14775 !important;
-    background: rgba(225, 71, 117, 0.12) !important;
-    border: 1px solid rgba(225, 71, 117, 0.45) !important;
-}
-body:not(.nightMode) button[data-ease="1"]:hover {
-    color: #FAF4F2 !important;
-    background: #E14775 !important;
-    border-color: #E14775 !important;
-}
-body:not(.nightMode) button[data-ease="1"] .nobold,
-body:not(.nightMode) button[data-ease="1"]:hover .nobold {
-    color: #E14775 !important;
-}
-body:not(.nightMode) button[data-ease="2"] {
-    color: #E16032 !important;
-    background: rgba(225, 96, 50, 0.12) !important;
-    border: 1px solid rgba(225, 96, 50, 0.45) !important;
-}
-body:not(.nightMode) button[data-ease="2"]:hover {
-    color: #FAF4F2 !important;
-    background: #E16032 !important;
-    border-color: #E16032 !important;
-}
-body:not(.nightMode) button[data-ease="2"] .nobold,
-body:not(.nightMode) button[data-ease="2"]:hover .nobold {
-    color: #E16032 !important;
-}
-body:not(.nightMode) button[data-ease="3"] {
-    color: #269D69 !important;
-    background: rgba(38, 157, 105, 0.12) !important;
-    border: 1px solid rgba(38, 157, 105, 0.45) !important;
-}
-body:not(.nightMode) button[data-ease="3"]:hover {
-    color: #FAF4F2 !important;
-    background: #269D69 !important;
-    border-color: #269D69 !important;
-}
-body:not(.nightMode) button[data-ease="3"] .nobold,
-body:not(.nightMode) button[data-ease="3"]:hover .nobold {
-    color: #269D69 !important;
-}
-body:not(.nightMode) button[data-ease="4"] {
-    color: #1C8CA8 !important;
-    background: rgba(28, 140, 168, 0.12) !important;
-    border: 1px solid rgba(28, 140, 168, 0.45) !important;
-}
-body:not(.nightMode) button[data-ease="4"]:hover {
-    color: #FAF4F2 !important;
-    background: #1C8CA8 !important;
-    border-color: #1C8CA8 !important;
-}
-body:not(.nightMode) button[data-ease="4"] .nobold,
-body:not(.nightMode) button[data-ease="4"]:hover .nobold {
-    color: #1C8CA8 !important;
-}
 </style>
 """
+
+
+def _review_rating_css(cfg: dict[str, Any]) -> str:
+    rules = []
+    for mode, body in (("dark", "body.nightMode"), ("light", "body:not(.nightMode)")):
+        colors = _configured_colors(cfg, "rating_colors", mode, _RATING_DEFAULTS[mode])
+        hover_text = "#19181A" if mode == "dark" else "#FAF4F2"
+        for ease, color in enumerate(colors.values(), 1):
+            selector = f'{body} button[data-ease="{ease}"]'
+            rgb = ", ".join(str(int(color[index:index + 2], 16)) for index in (1, 3, 5))
+            rules.append(
+                f"{selector} {{color: {color} !important; "
+                f"background: rgba({rgb}, {_RATING_FILL_ALPHA[mode]}) !important; "
+                f"border: 1px solid rgba({rgb}, {_RATING_BORDER_ALPHA}) !important;}}"
+                f"{selector}:hover {{color: {hover_text} !important; background: {color} !important; "
+                f"border-color: {color} !important;}}"
+                f"{selector} .nobold, {selector}:hover .nobold {{color: {color} !important;}}"
+            )
+    return "<style>" + "\n".join(rules) + "</style>"
+
 
 _HOVER_ONLY_COUNTS_INTERVALS_CSS = """
 <style id="henry-hover-only-counts-intervals">
@@ -1162,14 +1182,14 @@ def _apply_windows_titlebar_color(widget: QWidget) -> None:
         hwnd = int(widget.winId())
         if not hwnd:
             return
-        if theme_manager.night_mode:
-            caption = _rgb_to_colorref(0x22, 0x1F, 0x22)  # #221F22
-            text = _rgb_to_colorref(0xC1, 0xC0, 0xC0)     # #C1C0C0
-            border = _rgb_to_colorref(0x40, 0x3E, 0x41)   # #403E41
-        else:
-            caption = _rgb_to_colorref(0xED, 0xE7, 0xE5)  # #EDE7E5
-            text = _rgb_to_colorref(0x70, 0x6B, 0x6E)     # #706B6E
-            border = _rgb_to_colorref(0xE0, 0xDA, 0xD9)   # #E0DAD9
+        mode = "dark" if theme_manager.night_mode else "light"
+        colors = _configured_colors(cfg, "theme_colors", mode, _THEME_DEFAULTS[mode])
+
+        def colorref(role: str) -> int:
+            hex_color = colors[role].removeprefix("#")
+            return _rgb_to_colorref(*(int(hex_color[i:i + 2], 16) for i in (0, 2, 4)))
+
+        caption, text, border = colorref("chrome"), colorref("muted"), colorref("controls")
 
         dwmapi = ctypes.windll.dwmapi
         for attr, val in ((35, caption), (36, text), (34, border)):
@@ -1204,20 +1224,35 @@ def _apply_all_titlebars() -> None:
             _apply_windows_titlebar_color(w)
 
 
+def _apply_ui_font(app: QApplication, cfg: dict[str, Any]) -> None:
+    global _native_ui_font
+    if _wide_ui_font(cfg) is None:
+        if _native_ui_font is not None:
+            app.setFont(_native_ui_font)
+            _native_ui_font = None
+        return
+    if _native_ui_font is None:
+        _native_ui_font = QFont(app.font())
+    configured_font = QFont(_native_ui_font)
+    configured_font.setFamily(_ui_sans(cfg))
+    app.setFont(configured_font)
+
+
 def _apply_qt_monokai_theme() -> None:
     global _titlebar_filter
     cfg = _get_config()
-    if not cfg.get("monokai_pro_theme", True):
-        return
     app = QApplication.instance()
     if app is None:
         return
-    qss = _MONOKAI_PRO_QT_DARK_QSS if theme_manager.night_mode else _MONOKAI_PRO_QT_LIGHT_QSS
-    existing = app.styleSheet() or ""
+    _apply_ui_font(app, cfg)
     marker = "/* HENRY_MONOKAI_PRO */"
-    if marker in existing:
-        existing = existing.split(marker, 1)[0]
-    app.setStyleSheet(existing + "\n" + marker + "\n" + qss)
+    existing = (app.styleSheet() or "").split(marker, 1)[0].rstrip()
+    if not cfg.get("monokai_pro_theme", True):
+        app.setStyleSheet(existing)
+        return
+    qss = _MONOKAI_PRO_QT_DARK_QSS if theme_manager.night_mode else _MONOKAI_PRO_QT_LIGHT_QSS
+    qss = qss.replace("'Atkinson Hyperlegible Next'", json.dumps(_ui_sans(cfg), ensure_ascii=False))
+    app.setStyleSheet(existing + "\n" + marker + "\n" + _theme_css(qss, cfg))
     if sys.platform == "win32":
         if _titlebar_filter is None:
             _titlebar_filter = _TitlebarColorFilter(app)
@@ -1227,6 +1262,7 @@ def _apply_qt_monokai_theme() -> None:
 
 def _on_theme_did_change() -> None:
     _apply_qt_monokai_theme()
+    _apply_sync_badge(_current_sync_state)
     if mw is not None:
         _sync_toolbar_bg_to_congrats(getattr(mw, "web", None))
 
@@ -1237,32 +1273,42 @@ def _on_webview_will_set_content(web_content: Any, context: Any) -> None:
         _set_toolbar_surrounding_bg(None)
     cfg = _get_config()
     web_content.head += _bundled_fonts_css
-    sans = str(cfg.get("ui_font_sans", "Atkinson Hyperlegible Next")).strip()
-    mono = str(cfg.get("ui_font_mono", "Atkinson Hyperlegible Mono")).strip()
+    sans = _ui_font_stack(cfg)
+    wide_font = _wide_ui_font(cfg)
+    mono = _ui_mono(cfg)
 
     if cfg.get("monokai_pro_theme", True):
-        web_content.head += _MONOKAI_PRO_WEB_CSS
+        css = _MONOKAI_PRO_WEB_CSS
+        if mw is not None and context is getattr(mw, "reviewer", None):
+            # Review templates own the card canvas and its surrounding toolbar color.
+            css = css.replace("    background-color: #2D2A2E !important;\n", "", 1)
+        web_content.head += _theme_css(css, cfg)
 
     ctx_name = type(context).__name__
     css_joined = " ".join(getattr(web_content, "css", []) or [])
     if ctx_name == "DeckBrowser":
-        web_content.head += _build_deckbrowser_css(mono)
+        themed = bool(cfg.get("monokai_pro_theme", True))
+        css = _build_deckbrowser_css(mono, _count_format(cfg, "deck")[0], themed, wide_font)
+        web_content.head += _theme_css(css, cfg) if themed else css
+        if themed:
+            web_content.head += _deck_colors_css(cfg)
     elif cfg.get("monokai_pro_theme", True) and (ctx_name == "ReviewerBottomBar" or "reviewer-bottom.css" in css_joined):
-        web_content.head += _BOTTOMBAR_MONOKAI_CSS
+        web_content.head += _theme_css(_BOTTOMBAR_MONOKAI_CSS, cfg)
+        web_content.head += _review_rating_css(cfg)
         if cfg.get("hover_only_counts_and_intervals", True):
             web_content.head += _HOVER_ONLY_COUNTS_INTERVALS_CSS
 
-    font_css = f"""
-    <style>
-    body {{
-        font-family: '{sans}', system-ui, -apple-system, sans-serif;
-    }}
-    button, .hitem, .stattxt, code, pre {{
-        font-family: '{mono}', ui-monospace, 'Cascadia Mono', Consolas, monospace !important;
+    monospace = _mono_font_stack(mono)
+    reviewer_card = mw is not None and context is not None and context is getattr(mw, "reviewer", None)
+    ui_controls = "button, .hitem, input, textarea, select" if wide_font else "button, .hitem"
+    control_css = "" if reviewer_card else f"""
+    {ui_controls} {{ font-family: {wide_font or monospace} !important; }}
+    .stattxt, code, pre {{
+        font-family: {monospace} !important;
         font-variant-numeric: tabular-nums;
     }}
-    </style>
     """
+    font_css = f"<style>body {{font-family: {sans};}} {control_css}</style>"
     web_content.head += font_css
 
     if cfg.get("stable_card_scrollbar_gutter", True) and mw and hasattr(mw, "reviewer") and context is mw.reviewer:
@@ -1281,46 +1327,77 @@ def _safe_undo() -> None:
         mw.onUndo()
 
 
-def _on_shortcuts_will_change(state: Any, state_shortcuts: list[tuple[str, Any]]) -> None:
-    cfg = _get_config()
-    key = str(cfg.get("undo_shortcut", "z")).strip()
-    if not key:
-        return
-    allowed_states = set(cfg.get("undo_states", ["review", "overview", "deckBrowser"]))
-    if str(state) in allowed_states:
-        state_shortcuts.append((key, _safe_undo))
+def _update_undo_shortcut() -> None:
+    if _undo_shortcut is not None and mw is not None:
+        allowed = _get_config().get("undo_states", ["review", "overview", "deckBrowser"])
+        _undo_shortcut.setEnabled(getattr(mw, "state", "") in allowed)
 
 
 # --- 3. Full-screen (Alt+Enter) & Zen Review bar hiding with edge hover-to-reveal ---
 
-def _bars_should_be_hidden() -> bool:
+def _view_key() -> str:
+    view = "review" if getattr(mw, "state", "") == "review" else "deck"
+    mode = "fullscreen" if mw.isFullScreen() else "windowed"
+    return f"{view}_{mode}"
+
+
+def _configured_view_layout(cfg: dict[str, Any], view: str) -> str:
+    layout = (cfg.get("view_bar_layouts") or {}).get(view, "remember")
+    return layout if layout in (*_VIEW_BAR_LAYOUTS, "custom") else "remember"
+
+
+def _view_bar_defaults(cfg: dict[str, Any], view: str) -> tuple[bool, bool, bool]:
+    layout = _configured_view_layout(cfg, view)
+    if layout in _VIEW_BAR_LAYOUTS:
+        return _VIEW_BAR_LAYOUTS[layout]
+    review = view.startswith("review_")
+    fullscreen = view.endswith("_fullscreen")
+    hide_menu = ((review and cfg.get("hide_menubar_in_review", False))
+                 or (fullscreen and cfg.get("hide_menubar_in_fullscreen", True)))
+    hide_controls = ((review and cfg.get("hide_bars_in_review", False)) or
+                     (fullscreen and cfg.get("hide_bars_in_fullscreen", True)
+                      and (review or not cfg.get("keep_bars_on_fullscreen_deck_screens", False))))
+    key = "view_bar_controls" if layout == "custom" else "_remembered_view_bars"
+    saved = (cfg.get(key) or {}).get(view, {})
+    prior_controls = bool(saved.get("controls", not hide_controls))
+    return (bool(saved.get("menu", not hide_menu)),
+            bool(saved.get("toolbar", prior_controls)),
+            bool(saved.get("bottom", prior_controls)))
+
+
+def _remember_view_bars(cfg: dict[str, Any], view: str, **changes: bool) -> None:
+    if _configured_view_layout(cfg, view) != "remember":
+        return
+    layouts = dict(cfg.get("_remembered_view_bars") or {})
+    layouts[view] = dict(zip(_BAR_NAMES, _view_bar_defaults(cfg, view))) | changes
+    mw.addonManager.writeConfig(__name__, dict(cfg, _remembered_view_bars=layouts))
+
+
+def _controls_visibility() -> tuple[bool, bool]:
     if mw is None:
-        return False
-    cfg = _get_config()
-    state = getattr(mw, "state", "")
-    if state == "review" and _manual_bars_hidden is not None:
-        return _manual_bars_hidden
-    if mw.isFullScreen() and cfg.get("hide_bars_in_fullscreen", True):
-        if state in ("deckBrowser", "overview") and cfg.get("keep_bars_on_fullscreen_deck_screens", False):
-            return False
-        return True
-    return state == "review" and bool(cfg.get("hide_bars_in_review", False))
+        return True, True
+    if getattr(mw, "state", "") == "review" and _manual_controls is not None:
+        return _manual_controls
+    _, toolbar, bottom = _view_bar_defaults(_get_config(), _view_key())
+    return toolbar, bottom
 
 
 def _poll_fullscreen_hover() -> None:
-    if mw is None or not _bars_should_be_hidden():
+    if mw is None or all(_controls_visibility()):
         _stop_fullscreen_hover_timer()
         return
     cfg = _get_config()
     if not cfg.get("hover_reveal_bars_in_fullscreen", True):
+        _stop_fullscreen_hover_timer()
         return
 
     top_bar = getattr(mw, "toolbarWeb", None)
     bot_bar = getattr(mw, "bottomWeb", None)
+    top_shown, bottom_shown = _controls_visibility()
     if not mw.isActiveWindow():
-        if top_bar is not None and top_bar.isVisible():
+        if top_bar is not None and not top_shown:
             top_bar.setVisible(False)
-        if bot_bar is not None and bot_bar.isVisible():
+        if bot_bar is not None and not bottom_shown:
             bot_bar.setVisible(False)
         return
 
@@ -1334,7 +1411,7 @@ def _poll_fullscreen_hover() -> None:
     if mb is not None and _is_menubar_shown():
         top_offset = mb.height()
 
-    if top_bar is not None:
+    if top_bar is not None and not top_shown:
         trigger_top = top_offset + 14
         keep_top = top_offset + max(top_bar.height() + 12, 48)
         if top_bar.isVisible():
@@ -1343,7 +1420,7 @@ def _poll_fullscreen_hover() -> None:
         elif in_x and top_offset <= pos.y() <= trigger_top:
             top_bar.setVisible(True)
 
-    if bot_bar is not None:
+    if bot_bar is not None and not bottom_shown:
         trigger_bot = 14
         keep_bot = max(bot_bar.height() + 12, 64)
         if bot_bar.isVisible():
@@ -1359,6 +1436,7 @@ def _start_fullscreen_hover_timer() -> None:
         return
     cfg = _get_config()
     if not cfg.get("hover_reveal_bars_in_fullscreen", True):
+        _stop_fullscreen_hover_timer()
         return
     if _fullscreen_hover_timer is None:
         _fullscreen_hover_timer = QTimer(mw)
@@ -1392,28 +1470,17 @@ def _set_menubar_shown(shown: bool) -> None:
 
 
 def _sync_menubar_visibility(cfg: dict[str, Any]) -> None:
-    shown = _windowed_menubar_shown
-    if getattr(mw, "state", "") == "review" and cfg.get("hide_menubar_in_review", False):
-        shown = bool(_review_menubar_override)
-    if mw.isFullScreen():
-        if _fullscreen_menubar_override is not None:
-            shown = _fullscreen_menubar_override
-        elif cfg.get("hide_menubar_in_fullscreen", True):
-            shown = False
+    view = _view_key()
+    shown = _menubar_overrides.get(view, _view_bar_defaults(cfg, view)[0])
     _set_menubar_shown(shown)
 
 
 def _toggle_menubar() -> None:
-    global _windowed_menubar_shown, _review_menubar_override, _fullscreen_menubar_override
-    cfg = _get_config()
+    view = _view_key()
     shown = not _is_menubar_shown()
-    if mw.isFullScreen():
-        _fullscreen_menubar_override = shown
-    elif mw.state == "review" and cfg.get("hide_menubar_in_review", False):
-        _review_menubar_override = shown
-    else:
-        _windowed_menubar_shown = shown
-    _sync_menubar_visibility(cfg)
+    _remember_view_bars(_get_config(), view, menu=shown)
+    _menubar_overrides[view] = shown
+    _set_menubar_shown(shown)
 
 
 def _sync_bars_visibility() -> None:
@@ -1424,15 +1491,14 @@ def _sync_bars_visibility() -> None:
 
 
 def _sync_webview_bars() -> None:
-    hidden = _bars_should_be_hidden()
-    if hasattr(mw, "toolbarWeb") and mw.toolbarWeb is not None:
-        mw.toolbarWeb.setVisible(not hidden)
-    if hasattr(mw, "bottomWeb") and mw.bottomWeb is not None:
-        mw.bottomWeb.setVisible(not hidden)
-    if hidden:
-        _start_fullscreen_hover_timer()
-    else:
+    toolbar, bottom = _controls_visibility()
+    for bar, shown in ((getattr(mw, "toolbarWeb", None), toolbar), (getattr(mw, "bottomWeb", None), bottom)):
+        if bar is not None:
+            bar.setVisible(shown)
+    if toolbar and bottom:
         _stop_fullscreen_hover_timer()
+    else:
+        _start_fullscreen_hover_timer()
 
 
 def _cancel_alt_menubar_toggle() -> None:
@@ -1441,11 +1507,13 @@ def _cancel_alt_menubar_toggle() -> None:
 
 
 def _toggle_bars_manual() -> None:
-    global _manual_bars_hidden
+    global _manual_controls
     _cancel_alt_menubar_toggle()
     if mw is None or mw.state != "review":
         return
-    _manual_bars_hidden = not _bars_should_be_hidden()
+    shown = not all(_controls_visibility())
+    _manual_controls = (shown, shown)
+    _remember_view_bars(_get_config(), _view_key(), toolbar=shown, bottom=shown)
     _sync_webview_bars()
 
 
@@ -1467,14 +1535,16 @@ def _toggle_fullscreen() -> None:
 
 
 def _on_state_did_change(new_state: Any, old_state: Any) -> None:
-    global _manual_bars_hidden, _review_menubar_override
+    global _manual_controls
     if mw is None:
         return
     if new_state == "review" and old_state != "review":
-        _manual_bars_hidden = None
-        _review_menubar_override = None
+        _manual_controls = None
+        _menubar_overrides.pop("review_windowed", None)
+        _menubar_overrides.pop("review_fullscreen", None)
     if str(new_state) != "review":
         _set_toolbar_surrounding_bg(None)
+    _update_undo_shortcut()
     _sync_bars_visibility()
 
 
@@ -1482,21 +1552,38 @@ def _reset_window_size() -> None:
     _cancel_alt_menubar_toggle()
     if mw is None:
         return
-    cfg = _get_config()
-    w = int(cfg.get("default_window_width", 667))
-    h = int(cfg.get("default_window_height", 570))
+    _apply_window_geometry(_get_config(), "default_window")
 
+
+def _window_rect(cfg: dict[str, Any], prefix: str, screen_w: int, screen_h: int) -> tuple[int, int, int, int]:
+    percent = cfg.get(f"{prefix}_unit") == "percent"
+    w = int(cfg.get(f"{prefix}_width", 67 if percent else 667))
+    h = int(cfg.get(f"{prefix}_height", 57 if percent else 570))
+    if percent:
+        w = round(screen_w * max(1, min(100, w)) / 100)
+        h = round(screen_h * max(1, min(100, h)) / 100)
+    w, h = max(1, min(screen_w, w)), max(1, min(screen_h, h))
+    max_x, max_y = screen_w - w, screen_h - h
+    placement = cfg.get(f"{prefix}_placement", "center")
+    if placement == "custom":
+        x = max(0, min(max_x, int(cfg.get(f"{prefix}_x", 0))))
+        y = max(0, min(max_y, int(cfg.get(f"{prefix}_y", 0))))
+    else:
+        ax, ay = _WINDOW_ANCHORS.get(placement, (1, 1))
+        x, y = max_x * ax // 2, max_y * ay // 2
+    return x, y, w, h
+
+
+def _apply_window_geometry(cfg: dict[str, Any], prefix: str) -> None:
+    screen = mw.screen() or QApplication.primaryScreen()
     if mw.isFullScreen() or mw.isMaximized():
         mw.showNormal()
     _sync_bars_visibility()
-
-    mw.resize(w, h)
-    screen = mw.screen() or QApplication.primaryScreen()
     if screen is not None:
         avail = screen.availableGeometry()
-        x = avail.x() + max(0, (avail.width() - w) // 2)
-        y = avail.y() + max(0, (avail.height() - h) // 2)
-        mw.move(x, y)
+        x, y, w, h = _window_rect(cfg, prefix, avail.width(), avail.height())
+        mw.resize(w, h)
+        mw.move(avail.x() + x, avail.y() + y)
 
 
 def _apply_startup_deck_folding(col: Any) -> None:
@@ -1518,13 +1605,24 @@ def _apply_startup_deck_folding(col: Any) -> None:
             col.decks.set_collapsed(deck["id"], collapsed, DeckCollapseScope.REVIEWER)
 
 
+def _startup_window_mode(cfg: dict[str, Any]) -> str:
+    mode = cfg.get("startup_window_layout")
+    if mode in ("remember", "alt0", "fixed"):
+        return mode
+    return "alt0" if cfg.get("center_window_on_startup", False) else "remember"
+
+
 def _apply_startup_layout() -> None:
     global _startup_layout_applied
     if _startup_layout_applied:
         return
     _startup_layout_applied = True
-    if _get_config().get("center_window_on_startup", False):
-        _reset_window_size()
+    cfg = _get_config()
+    mode = _startup_window_mode(cfg)
+    if mode == "alt0":
+        _apply_window_geometry(cfg, "default_window")
+    elif mode == "fixed":
+        _apply_window_geometry(cfg, "startup_window")
 
 
 def _bind_alt_shortcut(key_str: str, callback: Any) -> None:
@@ -1543,8 +1641,17 @@ def _bind_alt_shortcut(key_str: str, callback: Any) -> None:
 
 
 def _setup_fullscreen_shortcuts() -> None:
+    global _undo_shortcut
     if mw is None:
         return
+    if _undo_shortcut is not None:
+        _undo_shortcut.setEnabled(False)
+        _undo_shortcut.deleteLater()
+        _undo_shortcut = None
+    for shortcut in _fullscreen_shortcuts:
+        shortcut.setEnabled(False)
+        shortcut.deleteLater()
+    _fullscreen_shortcuts.clear()
     cfg = _get_config()
     keys = cfg.get("fullscreen_shortcuts", ["Alt+Return", "Alt+Enter"])
     if isinstance(keys, str):
@@ -1559,6 +1666,13 @@ def _setup_fullscreen_shortcuts() -> None:
     toggle_bars_key = str(cfg.get("toggle_bars_shortcut", "Alt+B")).strip()
     if toggle_bars_key:
         _bind_alt_shortcut(toggle_bars_key, _toggle_bars_manual)
+
+    undo = str(cfg.get("undo_shortcut", "z")).strip()
+    if undo:
+        _undo_shortcut = QShortcut(QKeySequence(undo), mw)
+        _undo_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        _undo_shortcut.activated.connect(_safe_undo)
+        _update_undo_shortcut()
 
 
 # --- 4. Toggle the menu bar with a solo Alt press ---
@@ -1593,15 +1707,16 @@ class _AltMenuBarFilter(QObject):
         return False
 
     def eventFilter(self, obj: Any, event: Any) -> bool:
-        global _fullscreen_menubar_override, _manual_bars_hidden
+        global _manual_controls
         if mw is None or event is None:
             return False
         etype = event.type()
         if etype == QEvent.Type.WindowStateChange and obj is mw:
             was_fullscreen = bool(event.oldState() & Qt.WindowState.WindowFullScreen)
             if was_fullscreen != mw.isFullScreen():
-                _fullscreen_menubar_override = None
-                _manual_bars_hidden = None
+                _menubar_overrides.pop("deck_fullscreen", None)
+                _menubar_overrides.pop("review_fullscreen", None)
+                _manual_controls = None
                 QTimer.singleShot(0, _sync_bars_visibility)
         if etype in (QEvent.Type.Shortcut, QEvent.Type.ShortcutOverride):
             if self._alt_pressed:
@@ -1627,17 +1742,19 @@ class _AltMenuBarFilter(QObject):
             # Handle Right Alt (AltGr) combos via native Win32 virtual keys so they work
             # on international layouts (US-Int'l / Spanish / LatAm) where AltGr != standard Alt.
             if mw.isActiveWindow() and _is_right_alt_down() and not event.isAutoRepeat():
-                if nvkey == 0x0D or key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                cfg = _get_config()
+                fullscreen_keys = cfg.get("fullscreen_shortcuts", ["Alt+Return", "Alt+Enter"])
+                fullscreen_default = any(k in fullscreen_keys for k in ("Alt+Return", "Alt+Enter"))
+                callback = None
+                if fullscreen_default and (nvkey == 0x0D or key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
+                    callback = _toggle_fullscreen
+                elif nvkey == 0x30 and cfg.get("reset_window_size_shortcut", "Alt+0") == "Alt+0":
+                    callback = _reset_window_size
+                elif nvkey == 0x42 and cfg.get("toggle_bars_shortcut", "Alt+B") == "Alt+B":
+                    callback = _toggle_bars_manual
+                if callback is not None:
                     self._other_key_pressed = True
-                    _toggle_fullscreen()
-                    return True
-                if nvkey == 0x30:  # '0'
-                    self._other_key_pressed = True
-                    _reset_window_size()
-                    return True
-                if nvkey == 0x42:  # 'B'
-                    self._other_key_pressed = True
-                    _toggle_bars_manual()
+                    callback()
                     return True
 
             if self._alt_pressed:
@@ -1651,7 +1768,6 @@ class _AltMenuBarFilter(QObject):
                     and not self._other_key_pressed
                     and mw.isActiveWindow()
                     and mw.menuBar() is not None
-                    and _get_config().get("auto_hide_menubar", True)
                 )
                 self._alt_pressed = False
                 self._other_key_pressed = False
@@ -1677,40 +1793,49 @@ def _setup_menubar() -> None:
 # --- 5. Custom Window Title ("Anki") & AMGI App Icon ---
 
 def _apply_window_identity() -> None:
-    global _setting_window_title
+    global _setting_window_title, _native_window_icon, _native_window_title
     if mw is None:
         return
     cfg = _get_config()
-    title = cfg.get("window_title", "Anki")
-    if isinstance(title, str) and title and mw.windowTitle() != title:
+    if _native_window_icon is None:
+        _native_window_icon = QIcon(mw.windowIcon())
+    if _native_window_title is None:
+        _native_window_title = mw.windowTitle()
+    title = str(cfg.get("window_title", "Anki")).strip() or _native_window_title
+    if title and mw.windowTitle() != title:
         _setting_window_title = True
         try:
             mw.setWindowTitle(title)
         finally:
             _setting_window_title = False
 
-    if cfg.get("use_amgi_icon", True):
+    source = cfg.get("window_icon", "doom" if cfg.get("use_amgi_icon", True) else "anki")
+    if source == "doom":
         assets = pathlib.Path(__file__).resolve().parent / "assets"
-        icon_path = assets / "amgi_icon.ico"
-        if not icon_path.exists():
-            icon_path = assets / "amgi_icon.png"
-        if icon_path.exists():
-            icon = QIcon(str(icon_path))
-            if not icon.isNull():
-                mw.setWindowIcon(icon)
-                app = QApplication.instance()
-                if app is not None:
-                    app.setWindowIcon(icon)
+        path = assets / "amgi_icon.ico"
+        icon = QIcon(str(path if path.exists() else assets / "amgi_icon.png"))
+    elif source == "custom":
+        icon = QIcon(str(cfg.get("window_icon_path") or ""))
+    else:
+        icon = _native_window_icon
+    if icon.isNull():
+        icon = _native_window_icon
+    mw.setWindowIcon(icon)
+    app = QApplication.instance()
+    if app is not None:
+        app.setWindowIcon(icon)
 
 
 class _WindowTitleFilter(QObject):
     def eventFilter(self, obj: Any, event: Any) -> bool:
+        global _native_window_title
         if (
             obj is mw
             and event is not None
             and event.type() == QEvent.Type.WindowTitleChange
             and not _setting_window_title
         ):
+            _native_window_title = mw.windowTitle()
             QTimer.singleShot(0, _apply_window_identity)
         return False
 
@@ -1768,7 +1893,7 @@ def _on_reviewer_did_answer_card(reviewer: Any, card: Any, ease: int) -> None:
     if not info:
         return
     text, bg, fg = info
-    mono = str(cfg.get("ui_font_mono", "Atkinson Hyperlegible Mono")).strip()
+    mono = _ui_mono(cfg)
     total_ms = max(250, int(cfg.get("answer_confirmation_ms", 600)))
     hold_ms = int(total_ms * 0.43)
     fade_ms = total_ms - hold_ms
@@ -1802,7 +1927,7 @@ def _on_reviewer_did_answer_card(reviewer: Any, card: Any, ease: int) -> None:
     _answer_toast_label.setText(text)
     _answer_toast_label.setStyleSheet(
         f"background-color: {bg}; color: {fg}; "
-        f"font-family: '{mono}', Consolas, monospace; font-size: 13px; font-weight: 700; "
+        f"font-family: {json.dumps(mono, ensure_ascii=False)}; font-size: 13px; font-weight: 700; "
         f"border-radius: 14px; padding: 6px 18px; border: none;"
     )
     _answer_toast_label.adjustSize()
@@ -1839,15 +1964,21 @@ def _apply_sync_badge(state: str) -> None:
     if mw is None or not hasattr(mw, "toolbar") or mw.toolbar is None or not hasattr(mw.toolbar, "web"):
         return
     cfg = _get_config()
-    if not cfg.get("smart_sync_indicator", True):
-        return
-    tip = _SYNC_TOOLTIPS.get(state, "Sync")
+    enabled = cfg.get("smart_sync_indicator", True)
+    mode = "dark" if theme_manager.night_mode else "light"
+    colors = _configured_colors(cfg, "sync_colors", mode, _SYNC_DEFAULTS[mode])
+    color = colors.get(state, colors["synced"]) if enabled else None
+    tip = _SYNC_TOOLTIPS.get(state, "Sync") if enabled else "Sync"
     js = (
         "(function(){"
         "var el = document.getElementById('sync');"
         "if (!el) return;"
-        f"el.setAttribute('data-henry-sync', {state!r});"
-        f"el.setAttribute('title', {tip!r});"
+        f"var color = {json.dumps(color)};"
+        "if (color) el.style.setProperty('color', color, 'important');"
+        "else el.style.removeProperty('color');"
+        f"if (color) el.setAttribute('data-henry-sync', {json.dumps(state)});"
+        "else el.removeAttribute('data-henry-sync');"
+        f"el.setAttribute('title', {json.dumps(tip)});"
         "})();"
     )
     mw.toolbar.web.eval(js)
@@ -2001,11 +2132,20 @@ def _open_doom_settings() -> None:
     from .dialog import DoomAnkiDialog
 
     def _on_saved(_cfg: dict[str, Any]) -> None:
+        global _manual_controls
+        _manual_controls = None
+        _menubar_overrides.clear()
         _apply_qt_monokai_theme()
         _apply_window_identity()
+        _setup_fullscreen_shortcuts()
         _sync_bars_visibility()
-        if mw is not None and hasattr(mw, "toolbar") and mw.toolbar is not None:
-            _on_top_toolbar_did_redraw(mw.toolbar)
+        if mw.toolbar is not None:
+            mw.toolbar.draw()
+            mw.toolbar.redraw()
+        if mw.state == "deckBrowser":
+            mw.deckBrowser.refresh()
+        elif mw.state == "overview":
+            mw.overview.refresh()
 
     dlg = DoomAnkiDialog(__name__, _get_config, on_saved=_on_saved, parent=mw)
     try:
@@ -2067,7 +2207,6 @@ def _init() -> None:
     gui_hooks.webview_will_set_content.append(_on_webview_will_set_content)
     if hasattr(gui_hooks, "webview_did_inject_style_into_page"):
         gui_hooks.webview_did_inject_style_into_page.append(_sync_toolbar_bg_to_congrats)
-    gui_hooks.state_shortcuts_will_change.append(_on_shortcuts_will_change)
     gui_hooks.state_did_change.append(_on_state_did_change)
     if hasattr(gui_hooks, "sync_did_finish"):
         gui_hooks.sync_did_finish.append(_on_sync_did_finish)
