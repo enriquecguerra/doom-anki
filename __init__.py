@@ -1262,6 +1262,7 @@ def _apply_qt_monokai_theme() -> None:
 
 def _on_theme_did_change() -> None:
     _apply_qt_monokai_theme()
+    _apply_window_identity()
     _apply_sync_badge(_current_sync_state)
     if mw is not None:
         _sync_toolbar_bg_to_congrats(getattr(mw, "web", None))
@@ -1812,8 +1813,11 @@ def _apply_window_identity() -> None:
     source = cfg.get("window_icon", "doom" if cfg.get("use_amgi_icon", True) else "anki")
     if source == "doom":
         assets = pathlib.Path(__file__).resolve().parent / "assets"
-        path = assets / "amgi_icon.ico"
-        icon = QIcon(str(path if path.exists() else assets / "amgi_icon.png"))
+        name = "amgi_icon_dark" if theme_manager.night_mode else "amgi_icon"
+        png = assets / f"{name}.png"
+        icon = QIcon(str(assets / f"{name}.ico")) if sys.platform == "win32" else QIcon()
+        if icon.isNull():
+            icon = QIcon(str(png))
     elif source == "custom":
         icon = QIcon(str(cfg.get("window_icon_path") or ""))
     else:
@@ -1824,6 +1828,10 @@ def _apply_window_identity() -> None:
     app = QApplication.instance()
     if app is not None:
         app.setWindowIcon(icon)
+    if sys.platform == "darwin":
+        window = mw.windowHandle()
+        if window is not None:
+            window.setIcon(icon)
 
 
 class _WindowTitleFilter(QObject):
