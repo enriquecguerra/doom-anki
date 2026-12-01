@@ -6,6 +6,16 @@ Personal opinionated Anki desktop configuration add-on (Monokai Pro/Light-inspir
 
 > **Note:** Doom Anki is my personal Anki desktop config packaged as a standalone add-on so it can be toggled easily via **Tools → Doom Anki** or shared as an `.ankiaddon`.
 
+## Screenshots
+
+![Doom Anki’s deck list in dark mode](docs/screenshots/doom-dashboard.png)
+
+![Doom Anki’s Appearance settings](docs/screenshots/doom-settings.png)
+
+[Fork Tweaks on AnkiWeb](https://ankiweb.net/shared/info/2020066014) adds the optional ASCII banner shown below.
+
+![The optional Fork Tweaks dashboard banner](docs/screenshots/fork-dashboard.png)
+
 ## Features
 
 ### 1. Global Monokai Pro/Light-Inspired Theme
