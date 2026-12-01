@@ -210,7 +210,7 @@ class _AnkiPreview(QWidget):
         else:
             panel(24, 77, 312, 70, c["chrome"], 9)
             label(36, 82, 142, 19, "Deck", c["text"], 11, left=True, bold=True)
-            for i, value in enumerate(("New", "Learn", "Due")):
+            for i, value in enumerate(("New", "Learn", "Review")):
                 label(178 + 47 * i, 82, 44, 19, value, c["text"], 11, bold=True)
             panel(34, 105, 292, 1, c["muted"])
             panel(34, 113, 292, 24, self.deck_colors["selected"], 6)
@@ -685,7 +685,7 @@ class DoomAnkiDialog(QDialog):
         ))
         self._add_color_fields(form, "deck_colors", (
             ("selected", "Selected deck highlight"), ("new", "New count"),
-            ("learn", "Learn count"), ("due", "Due count"),
+            ("learn", "Learn count"), ("due", "Review count"),
         ))
         layout.addWidget(colors)
 

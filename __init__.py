@@ -52,6 +52,8 @@ _startup_layout_applied = False
 _was_maximized_before_fullscreen: bool = False
 _fullscreen_hover_timer: QTimer | None = None
 _titlebar_filter: QObject | None = None
+_review_card_rgb: tuple[int, int, int] | None = None
+_review_bg_request: object | None = None
 _alt_menubar_filter: QObject | None = None
 _window_title_filter: QObject | None = None
 _setting_window_title: bool = False
@@ -430,23 +432,46 @@ def _set_toolbar_surrounding_bg(color: str | None) -> None:
 
 def _sync_toolbar_bg(
     web: Any, is_current: Callable[[], bool], script: str = _SAMPLE_PAGE_BG_JS,
+    *, on_color: Callable[[tuple[int, int, int] | None], None] | None = None,
 ) -> None:
     if not is_current():
         return
 
     def apply(color: Any) -> None:
-        if is_current() and isinstance(color, str) and color.startswith("rgb("):
-            _set_toolbar_surrounding_bg(color)
+        if not is_current():
+            return
+        rgb = None
+        if isinstance(color, str) and (match := re.fullmatch(r"rgb\((\d{1,3}), (\d{1,3}), (\d{1,3})\)", color)):
+            red, green, blue = (int(channel) for channel in match.groups())
+            if max(red, green, blue) <= 255:
+                rgb = (red, green, blue)
+                _set_toolbar_surrounding_bg(color)
+        if on_color is not None:
+            on_color(rgb)
 
     web.evalWithCallback(script, apply)
 
 
 def _sync_toolbar_bg_to_card() -> None:
-    if mw is None or str(getattr(mw, "state", "")) != "review":
+    global _review_bg_request
+    if mw is None or getattr(mw, "state", "") != "review":
         return
     web = getattr(getattr(mw, "reviewer", None), "web", None)
-    if web is not None:
-        _sync_toolbar_bg(web, lambda: mw is not None and mw.state == "review")
+    if web is None:
+        return
+    request = _review_bg_request = object()
+
+    def is_current() -> bool:
+        return mw is not None and mw.state == "review" and request is _review_bg_request
+
+    def update_titlebar(rgb: tuple[int, int, int] | None) -> None:
+        global _review_card_rgb
+        if _review_card_rgb != rgb:
+            _review_card_rgb = rgb
+            if _titlebar_filter is not None:
+                _apply_windows_titlebar_color(mw)
+
+    _sync_toolbar_bg(web, is_current, on_color=update_titlebar)
 
 
 def _sync_toolbar_bg_to_congrats(web: Any) -> None:
@@ -500,7 +525,7 @@ def _on_reviewer_did_show_answer(card: Any) -> None:
     _sync_toolbar_bg_to_card()
 
 
-# --- 1d. Center Decklist table (Deck..Due, ignoring trailing gear column) & bottom deck buttons ---
+# --- 1d. Center Decklist table (Deck..Review, ignoring trailing gear column) & bottom deck buttons ---
 
 _CENTER_DECKLIST_JS = r"""
 (function() {
@@ -513,6 +538,11 @@ _CENTER_DECKLIST_JS = r"""
         if (next !== raw) el.textContent = next;
     }
     function formatDeckTable(tbl) {
+        const countHeaders = tbl.querySelectorAll('tr:first-child th.count');
+        const reviewHeader = countHeaders[2];
+        if (reviewHeader && reviewHeader.textContent.trim() === 'Due') {
+            reviewHeader.textContent = 'Review';
+        }
         // 1. Reduce excessive monospace indentation (Anki uses 6 &nbsp; per nesting level)
         var deckCells = tbl.querySelectorAll('td.decktd');
         for (var d = 0; d < deckCells.length; d++) {
@@ -613,6 +643,26 @@ _CENTER_DECK_BOTTOM_JS = r"""
     }
 })();
 """
+
+
+def _on_overview_did_refresh(overview: Any) -> None:
+    digits = _count_format(_get_config(), "deck")[1]
+    script = r"""
+(function(digits) {
+    const study = document.getElementById('study');
+    const table = study && study.closest('table');
+    if (!table) return;
+    for (const count of table.querySelectorAll('.new-count, .learn-count, .review-count')) {
+        const raw = count.textContent.trim();
+        if (!/^\d+$/.test(raw)) continue;
+        const value = raw.replace(/^0+(?=\d)/, '');
+        const padded = value.padStart(digits, '0');
+        if (raw !== padded) count.textContent = padded;
+        count.classList.toggle('doom-overview-zero', value === '0');
+    }
+})(DOOM_COUNT_DIGITS);
+"""
+    overview.web.eval(script.replace("DOOM_COUNT_DIGITS", str(digits)))
 
 
 def _on_deck_browser_did_render(deck_browser: Any) -> None:
@@ -1172,11 +1222,18 @@ def _rgb_to_colorref(r: int, g: int, b: int) -> int:
     return (r & 0xFF) | ((g & 0xFF) << 8) | ((b & 0xFF) << 16)
 
 
-def _apply_windows_titlebar_color(widget: QWidget) -> None:
+def _caption_text_color(rgb: tuple[int, int, int]) -> int:
+    channels = (channel / 255 for channel in rgb)
+    linear = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels)
+    luminance = sum(weight * c for weight, c in zip((0.2126, 0.7152, 0.0722), linear))
+    return 0 if luminance >= 0.179 else 0xFFFFFF
+
+
+def _apply_windows_titlebar_color(widget: QWidget, *, reset: bool = False) -> None:
     if sys.platform != "win32":
         return
     cfg = _get_config()
-    if not cfg.get("monokai_pro_theme", True):
+    if not reset and not cfg.get("monokai_pro_theme", True):
         return
     try:
         hwnd = int(widget.winId())
@@ -1190,6 +1247,14 @@ def _apply_windows_titlebar_color(widget: QWidget) -> None:
             return _rgb_to_colorref(*(int(hex_color[i:i + 2], 16) for i in (0, 2, 4)))
 
         caption, text, border = colorref("chrome"), colorref("muted"), colorref("controls")
+        if reset:
+            # DWMWA_COLOR_DEFAULT restores the system colors.
+            caption = text = border = 0xFFFFFFFF
+        elif widget is mw and mw.state == "review" and _review_card_rgb is not None:
+            toolbar = getattr(mw, "toolbarWeb", None)
+            if toolbar is not None and toolbar.isHidden():
+                caption = _rgb_to_colorref(*_review_card_rgb)
+                text = _caption_text_color(_review_card_rgb)
 
         dwmapi = ctypes.windll.dwmapi
         for attr, val in ((35, caption), (36, text), (34, border)):
@@ -1206,22 +1271,27 @@ def _apply_windows_titlebar_color(widget: QWidget) -> None:
 
 class _TitlebarColorFilter(QObject):
     def eventFilter(self, obj: Any, event: Any) -> bool:
-        if (
-            event is not None
-            and event.type() == QEvent.Type.Show
-            and isinstance(obj, (QMainWindow, QDialog))
-        ):
+        if event is None:
+            return False
+        event_type = event.type()
+        if event_type == QEvent.Type.Show and isinstance(obj, (QMainWindow, QDialog)):
             QTimer.singleShot(0, lambda w=obj: _apply_windows_titlebar_color(w))
+        elif (
+            mw is not None
+            and obj is getattr(mw, "toolbarWeb", None)
+            and event_type in (QEvent.Type.Show, QEvent.Type.Hide)
+        ):
+            QTimer.singleShot(0, lambda w=mw: _apply_windows_titlebar_color(w))
         return False
 
 
-def _apply_all_titlebars() -> None:
+def _apply_all_titlebars(*, reset: bool = False) -> None:
     app = QApplication.instance()
     if app is None:
         return
     for w in app.topLevelWidgets():
         if isinstance(w, (QMainWindow, QDialog)) and w.isVisible():
-            _apply_windows_titlebar_color(w)
+            _apply_windows_titlebar_color(w, reset=reset)
 
 
 def _apply_ui_font(app: QApplication, cfg: dict[str, Any]) -> None:
@@ -1249,6 +1319,8 @@ def _apply_qt_monokai_theme() -> None:
     existing = (app.styleSheet() or "").split(marker, 1)[0].rstrip()
     if not cfg.get("monokai_pro_theme", True):
         app.setStyleSheet(existing)
+        if _titlebar_filter is not None:
+            _apply_all_titlebars(reset=True)
         return
     qss = _MONOKAI_PRO_QT_DARK_QSS if theme_manager.night_mode else _MONOKAI_PRO_QT_LIGHT_QSS
     qss = qss.replace("'Atkinson Hyperlegible Next'", json.dumps(_ui_sans(cfg), ensure_ascii=False))
@@ -1264,6 +1336,7 @@ def _on_theme_did_change() -> None:
     _apply_qt_monokai_theme()
     _apply_window_identity()
     _apply_sync_badge(_current_sync_state)
+    _sync_toolbar_bg_to_card()
     if mw is not None:
         _sync_toolbar_bg_to_congrats(getattr(mw, "web", None))
 
@@ -1293,6 +1366,20 @@ def _on_webview_will_set_content(web_content: Any, context: Any) -> None:
         web_content.head += _theme_css(css, cfg) if themed else css
         if themed:
             web_content.head += _deck_colors_css(cfg)
+    elif ctx_name == "Overview":
+        if _count_format(cfg, "deck")[0]:
+            web_content.head += f"""
+<style>
+body table:has(#study) :is(.new-count, .learn-count, .review-count, .bury-count) {{
+    font-family: {_mono_font_stack(mono)} !important;
+    font-variant-numeric: tabular-nums;
+}}
+</style>
+"""
+        web_content.head += (
+            "<style>body .doom-overview-zero:is(.new-count,.learn-count,.review-count) "
+            "{color: var(--fg-disabled, #808080) !important;}</style>"
+        )
     elif cfg.get("monokai_pro_theme", True) and (ctx_name == "ReviewerBottomBar" or "reviewer-bottom.css" in css_joined):
         web_content.head += _theme_css(_BOTTOMBAR_MONOKAI_CSS, cfg)
         web_content.head += _review_rating_css(cfg)
@@ -1536,15 +1623,19 @@ def _toggle_fullscreen() -> None:
 
 
 def _on_state_did_change(new_state: Any, old_state: Any) -> None:
-    global _manual_controls
+    global _manual_controls, _review_bg_request, _review_card_rgb
     if mw is None:
         return
     if new_state == "review" and old_state != "review":
         _manual_controls = None
         _menubar_overrides.pop("review_windowed", None)
         _menubar_overrides.pop("review_fullscreen", None)
-    if str(new_state) != "review":
+    if new_state != "review":
+        _review_bg_request = None
+        _review_card_rgb = None
         _set_toolbar_surrounding_bg(None)
+        if _titlebar_filter is not None:
+            _apply_windows_titlebar_color(mw)
     _update_undo_shortcut()
     _sync_bars_visibility()
 
@@ -2208,6 +2299,8 @@ def _init() -> None:
     _register_bundled_fonts()
     gui_hooks.top_toolbar_did_redraw.append(_on_top_toolbar_did_redraw)
     gui_hooks.deck_browser_did_render.append(_on_deck_browser_did_render)
+    if hasattr(gui_hooks, "overview_did_refresh"):
+        gui_hooks.overview_did_refresh.append(_on_overview_did_refresh)
     gui_hooks.reviewer_did_show_question.append(_on_reviewer_did_show_question)
     gui_hooks.reviewer_did_show_answer.append(_on_reviewer_did_show_answer)
     gui_hooks.reviewer_did_answer_card.append(_on_reviewer_did_answer_card)
