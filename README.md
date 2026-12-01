@@ -12,10 +12,6 @@ Personal opinionated Anki desktop configuration add-on (Monokai Pro/Light-inspir
 
 ![Doom Anki’s Appearance settings](docs/screenshots/doom-settings.png)
 
-[Fork Tweaks on AnkiWeb](https://ankiweb.net/shared/info/2020066014) adds the optional ASCII banner shown below.
-
-![The optional Fork Tweaks dashboard banner](docs/screenshots/fork-dashboard.png)
-
 ## Features
 
 ### 1. Global Monokai Pro/Light-Inspired Theme
