@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -1070,7 +1069,7 @@ class DoomAnkiDialog(QDialog):
                         icon = custom.absolute()
                 try:
                     update_start_shortcut(name, icon)
-                except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                except (OSError, ValueError) as error:
                     showWarning(f"Could not update the Windows Start shortcut. {error}", parent=self)
                     return
             mw.addonManager.writeConfig(self._module_name, cfg)
