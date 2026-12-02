@@ -1893,7 +1893,13 @@ def _apply_window_identity() -> None:
         _native_window_icon = QIcon(mw.windowIcon())
     if _native_window_title is None:
         _native_window_title = mw.windowTitle()
-    title = str(cfg.get("window_title", "Anki")).strip() or _native_window_title
+    mode = cfg.get("app_name_mode")
+    if mode == "default":
+        title = _native_window_title
+    elif mode == "doom":
+        title = "Doom Anki"
+    else:
+        title = str(cfg.get("window_title", "Anki")).strip() or _native_window_title
     if title and mw.windowTitle() != title:
         _setting_window_title = True
         try:

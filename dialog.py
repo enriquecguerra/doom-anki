@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Callable
 
@@ -39,6 +41,8 @@ from aqt.qt import (
 )
 from aqt.theme import theme_manager
 from aqt.utils import askUser, showWarning, tooltip
+
+from .start_shortcut import update_start_shortcut, validate_app_name
 
 from . import (
     _BAR_NAMES, _DECK_COLOR_DEFAULTS, _RATING_BORDER_ALPHA, _RATING_DEFAULTS, _RATING_FILL_ALPHA,
@@ -514,10 +518,21 @@ class DoomAnkiDialog(QDialog):
         identity = QGroupBox("Window identity")
         form = _spaced_form(identity)
         form.setContentsMargins(12, 16, 12, 12)
+        self.app_name_choice = _compact_combo()
+        for label, mode in (("Default (Anki)", "default"), ("Doom Anki", "doom"), ("Custom", "custom")):
+            self.app_name_choice.addItem(label, mode)
+        form.addRow("App name", self.app_name_choice)
         self.title_field = QLineEdit()
-        self.title_field.setPlaceholderText("Blank uses Anki’s original title")
-        form.addRow("Window title", self.title_field)
-        form.addRow(_help("Doom Anki’s default title is Anki."))
+        self.title_field.setPlaceholderText("Enter a custom app name")
+        form.addRow("Custom name", self.title_field)
+        self.app_name_choice.currentIndexChanged.connect(
+            lambda: form.setRowVisible(self.title_field, self.app_name_choice.currentData() == "custom")
+        )
+        form.setRowVisible(self.title_field, False)
+        if sys.platform == "win32":
+            form.addRow(_help("Doom Anki and custom names replace the matching personal Start shortcut. Default restores it."))
+        else:
+            form.addRow(_help("This changes the window title. The system launcher keeps the installed app name."))
         self.icon_choice = _compact_combo()
         for title, value in (("Doom Anki (default)", "doom"), ("Anki original", "anki"), ("Custom image", "custom")):
             self.icon_choice.addItem(title, value)
@@ -948,7 +963,10 @@ class DoomAnkiDialog(QDialog):
         self.chk_theme.setChecked(bool(cfg.get("monokai_pro_theme", True)))
         self.chk_pill.setChecked(bool(cfg.get("answer_confirmation_pill", True)))
         self.chk_smart_sync.setChecked(bool(cfg.get("smart_sync_indicator", True)))
-        self.title_field.setText(str(cfg.get("window_title", "Anki")))
+        legacy_title = str(cfg.get("window_title", "Anki"))
+        mode = cfg.get("app_name_mode") or ("custom" if legacy_title not in ("", "Anki") else "default")
+        self.app_name_choice.setCurrentIndex(max(0, self.app_name_choice.findData(mode)))
+        self.title_field.setText(legacy_title if legacy_title not in ("", "Anki") or mode == "custom" else "")
         icon = cfg.get("window_icon", "doom" if cfg.get("use_amgi_icon", True) else "anki")
         self.icon_choice.setCurrentIndex(max(0, self.icon_choice.findData(icon)))
         self.icon_path.setText(str(cfg.get("window_icon_path", "")))
@@ -1011,7 +1029,14 @@ class DoomAnkiDialog(QDialog):
         cfg["ui_font_sans"] = _ui_sans({"ui_font_sans": self.ui_font_field.currentFont().family()})
         cfg["ui_font_scope"] = self.ui_font_scope.currentData()
         cfg["ui_font_mono"] = _ui_mono({"ui_font_mono": self.mono_font_field.currentFont().family()})
+        cfg["app_name_mode"] = self.app_name_choice.currentData()
         cfg["window_title"] = self.title_field.text().strip()
+        if cfg["app_name_mode"] == "custom":
+            try:
+                cfg["window_title"] = validate_app_name(cfg["window_title"])
+            except ValueError as error:
+                showWarning(str(error), parent=self)
+                return
         cfg["window_icon"] = self.icon_choice.currentData()
         cfg["window_icon_path"] = self.icon_path.text().strip()
         if cfg["window_icon"] == "custom" and QIcon(cfg["window_icon_path"]).isNull():
@@ -1032,6 +1057,22 @@ class DoomAnkiDialog(QDialog):
         if cfg is None:
             return
         if mw is not None:
+            if sys.platform == "win32":
+                mode = cfg["app_name_mode"]
+                name = "Doom Anki" if mode == "doom" else cfg["window_title"] if mode == "custom" else None
+                icon = None
+                if cfg["window_icon"] == "doom":
+                    variant = "amgi_icon_dark.ico" if theme_manager.night_mode else "amgi_icon.ico"
+                    icon = Path(__file__).resolve().parent / "assets" / variant
+                elif cfg["window_icon"] == "custom":
+                    custom = Path(cfg["window_icon_path"])
+                    if custom.suffix.casefold() == ".ico":
+                        icon = custom.absolute()
+                try:
+                    update_start_shortcut(name, icon)
+                except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                    showWarning(f"Could not update the Windows Start shortcut. {error}", parent=self)
+                    return
             mw.addonManager.writeConfig(self._module_name, cfg)
         self._draft_base = None
         if self._on_saved is not None:

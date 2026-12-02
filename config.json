@@ -25,6 +25,7 @@
     "hover_reveal_bars_in_fullscreen": true,
     "toggle_bars_shortcut": "Alt+B",
     "window_title": "Anki",
+    "app_name_mode": "",
     "use_amgi_icon": true,
     "reset_window_size_shortcut": "Alt+0",
     "center_window_on_startup": false,
