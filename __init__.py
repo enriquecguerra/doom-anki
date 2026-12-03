@@ -7,6 +7,7 @@ import re
 import sys
 import time
 import urllib.request
+from uuid import uuid4
 from urllib.parse import quote
 from typing import Any, Callable
 
@@ -53,7 +54,7 @@ _was_maximized_before_fullscreen: bool = False
 _fullscreen_hover_timer: QTimer | None = None
 _titlebar_filter: QObject | None = None
 _review_card_rgb: tuple[int, int, int] | None = None
-_review_bg_request: object | None = None
+_review_bg_request: str | None = None
 _alt_menubar_filter: QObject | None = None
 _window_title_filter: QObject | None = None
 _setting_window_title: bool = False
@@ -408,6 +409,53 @@ _SAMPLE_PAGE_BG_JS = r"""
 })();
 """
 
+_REVIEW_BACKGROUND_MESSAGE = "doom-anki:review-background:"
+_WATCH_REVIEW_BACKGROUND_JS = r"""
+(function() {
+    if (window.__doomStopWatchingReviewBackground) {
+        window.__doomStopWatchingReviewBackground();
+    }
+    var frame = null;
+    var lastColor = null;
+
+    function report() {
+        frame = null;
+        var color = SAMPLE_BACKGROUND;
+        if (color === lastColor || typeof pycmd !== 'function') return;
+        lastColor = color;
+        pycmd(BACKGROUND_MESSAGE + color);
+    }
+
+    function schedule() {
+        if (frame === null) frame = requestAnimationFrame(report);
+    }
+
+    var observer = new MutationObserver(schedule);
+    observer.observe(document.documentElement, {
+        subtree: true, attributes: true, childList: true, characterData: true
+    });
+    document.addEventListener('transitionend', schedule);
+
+    window.__doomStopWatchingReviewBackground = function() {
+        observer.disconnect();
+        document.removeEventListener('transitionend', schedule);
+        if (frame !== null) cancelAnimationFrame(frame);
+        window.__doomStopWatchingReviewBackground = null;
+    };
+    report();
+})();
+"""
+
+
+def _parse_background_color(color: Any) -> tuple[int, int, int] | None:
+    if not isinstance(color, str):
+        return None
+    match = re.fullmatch(r"rgb\((\d{1,3}), (\d{1,3}), (\d{1,3})\)", color)
+    if match is None:
+        return None
+    red, green, blue = (int(channel) for channel in match.groups())
+    return (red, green, blue) if max(red, green, blue) <= 255 else None
+
 
 def _set_toolbar_surrounding_bg(color: str | None) -> None:
     if mw is None or not hasattr(mw, "toolbar") or mw.toolbar is None or not hasattr(mw.toolbar, "web"):
@@ -432,22 +480,13 @@ def _set_toolbar_surrounding_bg(color: str | None) -> None:
 
 def _sync_toolbar_bg(
     web: Any, is_current: Callable[[], bool], script: str = _SAMPLE_PAGE_BG_JS,
-    *, on_color: Callable[[tuple[int, int, int] | None], None] | None = None,
 ) -> None:
     if not is_current():
         return
 
     def apply(color: Any) -> None:
-        if not is_current():
-            return
-        rgb = None
-        if isinstance(color, str) and (match := re.fullmatch(r"rgb\((\d{1,3}), (\d{1,3}), (\d{1,3})\)", color)):
-            red, green, blue = (int(channel) for channel in match.groups())
-            if max(red, green, blue) <= 255:
-                rgb = (red, green, blue)
-                _set_toolbar_surrounding_bg(color)
-        if on_color is not None:
-            on_color(rgb)
+        if is_current() and _parse_background_color(color) is not None:
+            _set_toolbar_surrounding_bg(color)
 
     web.evalWithCallback(script, apply)
 
@@ -459,19 +498,32 @@ def _sync_toolbar_bg_to_card() -> None:
     web = getattr(getattr(mw, "reviewer", None), "web", None)
     if web is None:
         return
-    request = _review_bg_request = object()
+    request = _review_bg_request = uuid4().hex
+    script = _WATCH_REVIEW_BACKGROUND_JS.replace(
+        "SAMPLE_BACKGROUND", _SAMPLE_PAGE_BG_JS.strip().removesuffix(";"),
+    ).replace("BACKGROUND_MESSAGE", json.dumps(f"{_REVIEW_BACKGROUND_MESSAGE}{request}:"))
+    web.eval(script)
 
-    def is_current() -> bool:
-        return mw is not None and mw.state == "review" and request is _review_bg_request
 
-    def update_titlebar(rgb: tuple[int, int, int] | None) -> None:
-        global _review_card_rgb
-        if _review_card_rgb != rgb:
-            _review_card_rgb = rgb
-            if _titlebar_filter is not None:
-                _apply_windows_titlebar_color(mw)
-
-    _sync_toolbar_bg(web, is_current, on_color=update_titlebar)
+def _on_review_background_message(
+    handled: tuple[bool, Any], message: str, context: Any,
+) -> tuple[bool, Any]:
+    global _review_card_rgb
+    if handled[0] or not message.startswith(_REVIEW_BACKGROUND_MESSAGE):
+        return handled
+    if (
+        mw is not None and mw.state == "review"
+        and context is getattr(mw, "reviewer", None) and _review_bg_request is not None
+    ):
+        request, separator, color = message.removeprefix(_REVIEW_BACKGROUND_MESSAGE).partition(":")
+        if separator and request == _review_bg_request:
+            rgb = _parse_background_color(color)
+            if (not color or rgb is not None) and rgb != _review_card_rgb:
+                _review_card_rgb = rgb
+                _set_toolbar_surrounding_bg(color or None)
+                if _titlebar_filter is not None:
+                    _apply_windows_titlebar_color(mw)
+    return True, None
 
 
 def _sync_toolbar_bg_to_congrats(web: Any) -> None:
@@ -1251,8 +1303,8 @@ def _apply_windows_titlebar_color(widget: QWidget, *, reset: bool = False) -> No
             # DWMWA_COLOR_DEFAULT restores the system colors.
             caption = text = border = 0xFFFFFFFF
         elif widget is mw and mw.state == "review" and _review_card_rgb is not None:
-            toolbar = getattr(mw, "toolbarWeb", None)
-            if toolbar is not None and toolbar.isHidden():
+            bars = (getattr(mw, "toolbarWeb", None), getattr(mw, "bottomWeb", None))
+            if all(bar is not None and bar.isHidden() for bar in bars):
                 caption = _rgb_to_colorref(*_review_card_rgb)
                 text = _caption_text_color(_review_card_rgb)
 
@@ -1278,7 +1330,7 @@ class _TitlebarColorFilter(QObject):
             QTimer.singleShot(0, lambda w=obj: _apply_windows_titlebar_color(w))
         elif (
             mw is not None
-            and obj is getattr(mw, "toolbarWeb", None)
+            and (obj is getattr(mw, "toolbarWeb", None) or obj is getattr(mw, "bottomWeb", None))
             and event_type in (QEvent.Type.Show, QEvent.Type.Hide)
         ):
             QTimer.singleShot(0, lambda w=mw: _apply_windows_titlebar_color(w))
@@ -1633,6 +1685,10 @@ def _on_state_did_change(new_state: Any, old_state: Any) -> None:
     if new_state != "review":
         _review_bg_request = None
         _review_card_rgb = None
+        if old_state == "review":
+            web = getattr(getattr(mw, "reviewer", None), "web", None)
+            if web is not None:
+                web.eval("window.__doomStopWatchingReviewBackground?.();")
         _set_toolbar_surrounding_bg(None)
         if _titlebar_filter is not None:
             _apply_windows_titlebar_color(mw)
@@ -2312,6 +2368,7 @@ def _init() -> None:
     gui_hooks.reviewer_did_answer_card.append(_on_reviewer_did_answer_card)
     gui_hooks.reviewer_did_answer_card.append(_on_reviewer_did_answer_card_sync)
     gui_hooks.webview_will_set_content.append(_on_webview_will_set_content)
+    gui_hooks.webview_did_receive_js_message.append(_on_review_background_message)
     if hasattr(gui_hooks, "webview_did_inject_style_into_page"):
         gui_hooks.webview_did_inject_style_into_page.append(_sync_toolbar_bg_to_congrats)
     gui_hooks.state_did_change.append(_on_state_did_change)
