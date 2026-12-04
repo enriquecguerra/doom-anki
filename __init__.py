@@ -29,6 +29,7 @@ from aqt.qt import (
     QObject,
     QPlainTextEdit,
     QPropertyAnimation,
+    QRect,
     QShortcut,
     QTextEdit,
     QTimer,
@@ -521,8 +522,7 @@ def _on_review_background_message(
             if (not color or rgb is not None) and rgb != _review_card_rgb:
                 _review_card_rgb = rgb
                 _set_toolbar_surrounding_bg(color or None)
-                if _titlebar_filter is not None:
-                    _apply_windows_titlebar_color(mw)
+                _apply_review_window_colors()
     return True, None
 
 
@@ -1281,6 +1281,37 @@ def _caption_text_color(rgb: tuple[int, int, int]) -> int:
     return 0 if luminance >= 0.179 else 0xFFFFFF
 
 
+def _sync_review_menubar_color() -> None:
+    if sys.platform != "win32" or mw is None:
+        return
+    menu_bar = mw.menuBar()
+    if menu_bar is None:
+        return
+    marker = "\n/* DOOM_ANKI_REVIEW_MENUBAR */"
+    current = menu_bar.styleSheet()
+    style = current.partition(marker)[0]
+    toolbar = getattr(mw, "toolbarWeb", None)
+    if (
+        getattr(mw, "state", "") == "review" and _review_card_rgb is not None
+        and toolbar is not None and toolbar.isHidden()
+        and _get_config().get("monokai_pro_theme", True)
+    ):
+        red, green, blue = _review_card_rgb
+        text = f"#{_caption_text_color(_review_card_rgb):06x}"
+        style += (
+            f"{marker}\nQMenuBar {{ background-color: #{red:02x}{green:02x}{blue:02x}; color: {text}; }}\n"
+            f"QMenuBar::item:enabled:!selected {{ color: {text}; }}"
+        )
+    if style != current:
+        menu_bar.setStyleSheet(style)
+
+
+def _apply_review_window_colors() -> None:
+    _sync_review_menubar_color()
+    if mw is not None and _titlebar_filter is not None:
+        _apply_windows_titlebar_color(mw)
+
+
 def _apply_windows_titlebar_color(widget: QWidget, *, reset: bool = False) -> None:
     if sys.platform != "win32":
         return
@@ -1336,7 +1367,7 @@ class _TitlebarColorFilter(QObject):
             and (obj is getattr(mw, "toolbarWeb", None) or obj is getattr(mw, "bottomWeb", None))
             and event_type in (QEvent.Type.Show, QEvent.Type.Hide)
         ):
-            QTimer.singleShot(0, lambda w=mw: _apply_windows_titlebar_color(w))
+            QTimer.singleShot(0, _apply_review_window_colors)
         return False
 
 
@@ -1374,6 +1405,7 @@ def _apply_qt_monokai_theme() -> None:
     existing = (app.styleSheet() or "").split(marker, 1)[0].rstrip()
     if not cfg.get("monokai_pro_theme", True):
         app.setStyleSheet(existing)
+        _sync_review_menubar_color()
         if _titlebar_filter is not None:
             _apply_all_titlebars(reset=True)
         return
@@ -1384,6 +1416,7 @@ def _apply_qt_monokai_theme() -> None:
         if _titlebar_filter is None:
             _titlebar_filter = _TitlebarColorFilter(app)
             app.installEventFilter(_titlebar_filter)
+        _sync_review_menubar_color()
         _apply_all_titlebars()
 
 
@@ -1693,8 +1726,7 @@ def _on_state_did_change(new_state: Any, old_state: Any) -> None:
             if web is not None:
                 web.eval("window.__doomStopWatchingReviewBackground?.();")
         _set_toolbar_surrounding_bg(None)
-        if _titlebar_filter is not None:
-            _apply_windows_titlebar_color(mw)
+        _apply_review_window_colors()
     _update_undo_shortcut()
     _sync_bars_visibility()
 
@@ -1704,6 +1736,52 @@ def _reset_window_size() -> None:
     if mw is None:
         return
     _apply_window_geometry(_get_config(), "default_window")
+
+
+_WALLPAPER_LAYOUT_DEFAULTS = {
+    "wallpaper_width_percent": 90,
+    "wallpaper_height_percent": 88,
+    "wallpaper_x_percent": 0,
+    "wallpaper_y_percent": -1,
+}
+
+
+def _wallpaper_layout_rect(cfg: dict[str, Any], screen: QRect, available: QRect) -> QRect:
+    def percent(key: str, lower: int, upper: int) -> float:
+        value = int(cfg.get(key, _WALLPAPER_LAYOUT_DEFAULTS[key]))
+        return max(lower, min(upper, value)) / 100
+
+    short_side = min(screen.width(), screen.height())
+    width = min(available.width(), round(short_side * percent("wallpaper_width_percent", 10, 200)))
+    height = min(available.height(), round(short_side * percent("wallpaper_height_percent", 10, 200)))
+    x = screen.x() + (screen.width() - width) // 2 + round(short_side * percent("wallpaper_x_percent", -50, 50))
+    y = screen.y() + (screen.height() - height) // 2 + round(short_side * percent("wallpaper_y_percent", -50, 50))
+    return QRect(x, y, width, height)
+
+
+def _fit_wallpaper_window(cfg: dict[str, Any] | None = None) -> None:
+    if mw is None:
+        return
+    _cancel_alt_menubar_toggle()
+    screen = mw.screen() or QApplication.primaryScreen()
+    if screen is None:
+        return
+    available = screen.availableGeometry()
+    bounds = _wallpaper_layout_rect(_get_config() if cfg is None else cfg, screen.geometry(), available)
+    if mw.isFullScreen() or mw.isMaximized():
+        mw.showNormal()
+    _sync_bars_visibility()
+    frame = mw.frameGeometry()
+    client = mw.geometry()
+    mw.resize(max(1, bounds.width() - (frame.width() - client.width())),
+              max(1, bounds.height() - (frame.height() - client.height())))
+    frame = mw.frameGeometry()
+    # Respect the app's minimum size and keep a larger window centered on the subject.
+    x = bounds.x() + (bounds.width() - frame.width()) // 2
+    y = bounds.y() + (bounds.height() - frame.height()) // 2
+    x = min(max(x, available.x()), max(available.x(), available.right() - frame.width() + 1))
+    y = min(max(y, available.y()), max(available.y(), available.bottom() - frame.height() + 1))
+    mw.move(x, y)
 
 
 def _window_rect(cfg: dict[str, Any], prefix: str, screen_w: int, screen_h: int) -> tuple[int, int, int, int]:
@@ -1758,7 +1836,7 @@ def _apply_startup_deck_folding(col: Any) -> None:
 
 def _startup_window_mode(cfg: dict[str, Any]) -> str:
     mode = cfg.get("startup_window_layout")
-    if mode in ("remember", "alt0", "fixed"):
+    if mode in ("remember", "alt0", "wallpaper", "fixed"):
         return mode
     return "alt0" if cfg.get("center_window_on_startup", False) else "remember"
 
@@ -1772,6 +1850,8 @@ def _apply_startup_layout() -> None:
     mode = _startup_window_mode(cfg)
     if mode == "alt0":
         _apply_window_geometry(cfg, "default_window")
+    elif mode == "wallpaper":
+        QTimer.singleShot(0, _fit_wallpaper_window)
     elif mode == "fixed":
         _apply_window_geometry(cfg, "startup_window")
 
@@ -1813,6 +1893,8 @@ def _setup_fullscreen_shortcuts() -> None:
     reset_key = str(cfg.get("reset_window_size_shortcut", "Alt+0")).strip()
     if reset_key:
         _bind_alt_shortcut(reset_key, _reset_window_size)
+    fit_key = str(cfg.get("wallpaper_fit_shortcut", "Alt+9")).strip()
+    _bind_alt_shortcut(fit_key, _fit_wallpaper_window)
 
     toggle_bars_key = str(cfg.get("toggle_bars_shortcut", "Alt+B")).strip()
     if toggle_bars_key:
@@ -1901,6 +1983,8 @@ class _AltMenuBarFilter(QObject):
                     callback = _toggle_fullscreen
                 elif nvkey == 0x30 and cfg.get("reset_window_size_shortcut", "Alt+0") == "Alt+0":
                     callback = _reset_window_size
+                elif nvkey == 0x39 and cfg.get("wallpaper_fit_shortcut", "Alt+9") == "Alt+9":
+                    callback = _fit_wallpaper_window
                 elif nvkey == 0x42 and cfg.get("toggle_bars_shortcut", "Alt+B") == "Alt+B":
                     callback = _toggle_bars_manual
                 if callback is not None:

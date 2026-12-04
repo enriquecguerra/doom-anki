@@ -45,8 +45,9 @@ from .start_shortcut import update_start_shortcut, validate_app_name
 
 from . import (
     _BAR_NAMES, _DECK_COLOR_DEFAULTS, _RATING_BORDER_ALPHA, _RATING_DEFAULTS, _RATING_FILL_ALPHA,
-    _SYNC_DEFAULTS, _THEME_DEFAULTS, _WINDOW_ANCHORS,
-    _configured_colors, _count_format, _startup_window_mode, _ui_mono, _ui_sans, _view_bar_defaults, _window_rect,
+    _SYNC_DEFAULTS, _THEME_DEFAULTS, _WALLPAPER_LAYOUT_DEFAULTS, _WINDOW_ANCHORS,
+    _configured_colors, _count_format, _fit_wallpaper_window, _startup_window_mode, _ui_mono, _ui_sans,
+    _view_bar_defaults, _window_rect,
 )
 
 
@@ -405,6 +406,7 @@ class DoomAnkiDialog(QDialog):
         self.combo_startup = _compact_combo()
         self.combo_startup.addItem("Restore last size and position (Anki default)", "remember")
         self.combo_startup.addItem("Use the Alt+0 layout", "alt0")
+        self.combo_startup.addItem("Use the Alt+9 layout", "wallpaper")
         self.combo_startup.addItem("Use a separate fixed layout", "fixed")
         startup.addRow("Startup Window", self.combo_startup)
         self.combo_deck_folding = _compact_combo()
@@ -418,6 +420,27 @@ class DoomAnkiDialog(QDialog):
         self.reset_geometry = _WindowGeometryFields("Alt+0 layout", "default_window")
         layout.addWidget(self.startup_geometry)
         layout.addWidget(self.reset_geometry)
+        wallpaper = QGroupBox("Alt+9 wallpaper layout")
+        wallpaper_layout = QVBoxLayout(wallpaper)
+        wallpaper_layout.addWidget(_help("Size and offsets are percentages of the shorter side of the current display. Offsets start from the center."))
+        wallpaper_fields = _spaced_form()
+        self.wallpaper_fields = {}
+        for key, label, limits in (
+            ("wallpaper_width_percent", "Width", (10, 200)),
+            ("wallpaper_height_percent", "Height", (10, 200)),
+            ("wallpaper_x_percent", "Horizontal offset", (-50, 50)),
+            ("wallpaper_y_percent", "Vertical offset", (-50, 50)),
+        ):
+            field = QSpinBox()
+            field.setRange(*limits)
+            field.setSuffix("%")
+            wallpaper_fields.addRow(label, field)
+            self.wallpaper_fields[key] = field
+        wallpaper_layout.addLayout(wallpaper_fields)
+        fit_button = QPushButton("Apply layout")
+        fit_button.clicked.connect(lambda: _fit_wallpaper_window(self._wallpaper_layout_values()))
+        wallpaper_layout.addWidget(fit_button)
+        layout.addWidget(wallpaper)
         note = QLabel("Restore uses Anki’s saved geometry. Doom Anki’s Alt+0 default is 667 × 570 px, centered.")
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -472,13 +495,15 @@ class DoomAnkiDialog(QDialog):
         layout = QVBoxLayout(page)
         layout.addWidget(_help("Click a shortcut field and press the keys you want to use. Clear a field to disable that shortcut."))
         self.shortcut_fields = {}
-        for name, title, description, default in (
+        shortcuts = (
             ("undo_shortcut", "Undo", "Extra Undo shortcut for the deck list, overview, and reviewer. Anki’s built-in Undo shortcuts still work.", "Z"),
             (None, "Menu bar", "Tap Alt by itself to show or hide the menu bar.", None),
             ("toggle_bars_shortcut", "Review controls", "Show or hide the toolbar pill and bottom buttons in review.", "Alt+B"),
             ("fullscreen_shortcuts", "Fullscreen", "Switch window mode and restore the reviewer bar defaults.", "Alt+Enter"),
             ("reset_window_size_shortcut", "Window layout", "Apply the size and position from the Window tab.", "Alt+0"),
-        ):
+            ("wallpaper_fit_shortcut", "Wallpaper layout", "Apply the percentage-based wallpaper layout from the Window tab.", "Alt+9"),
+        )
+        for name, title, description, default in shortcuts:
             box = QGroupBox(title)
             row = QHBoxLayout(box)
             row.setContentsMargins(12, 14, 12, 10)
@@ -938,12 +963,17 @@ class DoomAnkiDialog(QDialog):
         self.startup_geometry.setEnabled(fixed)
         self.startup_geometry.setVisible(fixed)
 
+    def _wallpaper_layout_values(self) -> dict[str, int]:
+        return {key: field.value() for key, field in self.wallpaper_fields.items()}
+
     def _load(self, cfg: dict[str, Any] | None = None) -> None:
         cfg = self._get_config() if cfg is None else cfg
         self.combo_startup.setCurrentIndex(self.combo_startup.findData(_startup_window_mode(cfg)))
         self.combo_deck_folding.setCurrentIndex(max(0, self.combo_deck_folding.findData(cfg.get("startup_deck_folding"))))
         self.startup_geometry.load(cfg)
         self.reset_geometry.load(cfg)
+        for key, field in self.wallpaper_fields.items():
+            field.setValue(int(cfg.get(key, _WALLPAPER_LAYOUT_DEFAULTS[key])))
         self._update_startup_controls()
         layouts = cfg.get("view_bar_layouts") or {}
         for view, (remember, bars) in self.bar_layouts.items():
@@ -951,7 +981,8 @@ class DoomAnkiDialog(QDialog):
             for checkbox, shown in zip(bars, _view_bar_defaults(cfg, view)):
                 checkbox.setChecked(shown)
         shortcut_defaults = {"undo_shortcut": "Z", "toggle_bars_shortcut": "Alt+B",
-                             "fullscreen_shortcuts": ["Alt+Return", "Alt+Enter"], "reset_window_size_shortcut": "Alt+0"}
+                             "fullscreen_shortcuts": ["Alt+Return", "Alt+Enter"], "reset_window_size_shortcut": "Alt+0",
+                             "wallpaper_fit_shortcut": "Alt+9"}
         for key, field in self.shortcut_fields.items():
             value = cfg.get(key, shortcut_defaults[key])
             if isinstance(value, list):
@@ -996,6 +1027,7 @@ class DoomAnkiDialog(QDialog):
         cfg["startup_deck_folding"] = self.combo_deck_folding.currentData()
         self.startup_geometry.save(cfg)
         self.reset_geometry.save(cfg)
+        cfg.update(self._wallpaper_layout_values())
         fixed = dict(cfg.get("view_bar_controls") or {})
         remembered = dict(cfg.get("_remembered_view_bars") or {})
         layouts = {}

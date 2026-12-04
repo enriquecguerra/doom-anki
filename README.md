@@ -20,7 +20,7 @@ In **Appearance → App name**, choose **Default (Anki)**, **Doom Anki**, or **C
 - Overrides all 59 Anki WebView CSS design tokens plus Qt QSS for native windows (Browse, Add, Preferences, Stats, Deck Options).
 - **Dark palette:** `#2D2A2E` main canvas, `#221F22` dark chrome (borderless overhanging top toolbar pill, decklist card, bottom bar, menu bar), `#19181A` splitters/insets, `#403E41` controls, `#5B595C` scrollbar thumbs, `#FCFCFA` text, and `#78DCE8` / `#FF6188` / `#A9DC76` state accents.
 - **Light palette:** `#FAF4F2` main canvas, `#EDE7E5` chrome, `#E0DAD9` borders, `#29242A` text, `#1C8CA8` / `#E14775` / `#269D69` accents.
-- **Window title and icon:** The Doom Anki icon follows the Anki light or dark appearance. It appears in the Windows title bar and the macOS Dock while Anki is running. Windows 11 title-bar colors follow the Anki theme and retain native Snap Layouts and resizing. When both the reviewer toolbar pill and bottom bar are hidden, the Windows title bar follows changes to the card background, including OLED black toggles built into note templates. A pure-black card also hides the window outline while both bars are hidden.
+- **Window title and icon:** The Doom Anki icon follows the Anki light or dark appearance. It appears in the Windows title bar and the macOS Dock while Anki is running. Windows 11 title-bar colors follow the Anki theme and retain native Snap Layouts and resizing. When the reviewer toolbar pill is hidden, the Windows menu bar follows the card background. The title bar also follows the card when both reviewer bars are hidden, and a pure-black card hides the window outline.
 
 ### 2. Typography & Distraction-Free Layout
 - **Fonts.** Bundles `Atkinson Hyperlegible Next` and `Atkinson Hyperlegible Mono`, including their variable-weight italics. No system font installation is required. Toolbar items, buttons, and deck counts use monospaced numerals.
@@ -34,12 +34,13 @@ In **Appearance → App name**, choose **Default (Anki)**, **Doom Anki**, or **C
 - **`Alt+Enter`:** Fullscreen with hidden bars and top/bottom edge hover-to-reveal.
 - **`Alt+B`:** Toggle the toolbar and bottom buttons during review. Use solo Alt for the menu bar. The top and bottom bars return to your defaults when you re-enter review or toggle fullscreen.
 - **`Alt+0`:** Apply the configured window size and position. The default is centered at `667 × 570`.
+- **`Alt+9`:** Apply a window layout based on the shorter side of the current display. The centered preset is 90% wide and 88% tall, shifted up 1% to fit an Earth wallpaper with a halo. Change the percentages under **Window** and press the shortcut again after moving Anki to another display.
 
 ## Settings
 
 Open **Tools → Doom Anki** to configure the add-on:
 
-- **Window.** Choose how Anki opens and how Alt+0 places it. The preview shows the current screen, requested window size, and top-left origin. Custom X/Y offsets only appear when you choose a custom position. The tab also controls how deck folders start.
+- **Window.** Choose how Anki opens and how Alt+0 places it. The preview shows the current screen, requested window size, and top-left origin. Custom X/Y offsets only appear when you choose a custom position. Edit and apply the percentage-based Alt+9 wallpaper layout or select it at startup. The tab also controls how deck folders start.
 - **Deck and review.** Set the menu bar, toolbar pill, and bottom buttons independently under **Windowed** and **Fullscreen**, or choose **Restore last set**. Edge hover and reviewer counts and answer intervals on hover have separate controls.
 - **Shortcuts.** Change the bindings for extra Undo, review controls, fullscreen, and window layout. Tap Alt by itself to toggle the menu bar.
 - **Appearance.** Set the app name and window icon, UI and monospace font families, count typography, and answer confirmation pills under **General**. **Page text and menu bar** applies the UI font to text in Anki’s built-in browser panels, such as the deck list and review cards, and to the menu bar when the Doom Anki theme is on. Card templates can set their own fonts. **Across the UI** also applies the UI font to settings, dialogs, toolbar labels, and standard buttons. Use monospace or regular text with optional leading zeros. **Theme colors** shows deck and reviewer previews for the light and dark palettes and lets you edit the four reviewer rating colors. The reviewer preview uses the deck background as an example. Deck colors include the selected-deck highlight and the New, Learn, and Review counts. The Sync palette sits below the theme swatches, and its preview follows the toolbar pill color. The review card still determines the color around the toolbar.
