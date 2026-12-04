@@ -3,7 +3,7 @@
     "package": "doom_anki",
     "ankiweb_id": "513671747",
     "author": "Henry",
-    "version": "1.3.5",
+    "version": "1.3.6",
     "min_point_version": 250000,
     "conflicts": []
 }

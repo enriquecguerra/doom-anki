@@ -1307,6 +1307,9 @@ def _apply_windows_titlebar_color(widget: QWidget, *, reset: bool = False) -> No
             if all(bar is not None and bar.isHidden() for bar in bars):
                 caption = _rgb_to_colorref(*_review_card_rgb)
                 text = _caption_text_color(_review_card_rgb)
+                if _review_card_rgb == (0, 0, 0):
+                    # DWMWA_COLOR_NONE hides the border without removing the native frame.
+                    border = 0xFFFFFFFE
 
         dwmapi = ctypes.windll.dwmapi
         for attr, val in ((35, caption), (36, text), (34, border)):
