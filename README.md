@@ -20,7 +20,7 @@ In **Appearance → App name**, choose **Default (Anki)**, **Doom Anki**, or **C
 - Overrides all 59 Anki WebView CSS design tokens plus Qt QSS for native windows (Browse, Add, Preferences, Stats, Deck Options).
 - **Dark palette:** `#2D2A2E` main canvas, `#221F22` dark chrome (borderless overhanging top toolbar pill, decklist card, bottom bar, menu bar), `#19181A` splitters/insets, `#403E41` controls, `#5B595C` scrollbar thumbs, `#FCFCFA` text, and `#78DCE8` / `#FF6188` / `#A9DC76` state accents.
 - **Light palette:** `#FAF4F2` main canvas, `#EDE7E5` chrome, `#E0DAD9` borders, `#29242A` text, `#1C8CA8` / `#E14775` / `#269D69` accents.
-- **Window title and icon:** The Doom Anki icon follows the Anki light or dark appearance. It appears in the Windows title bar and the macOS Dock while Anki is running. Windows 11 title-bar colors follow the Anki theme and retain native Snap Layouts and resizing. When the reviewer toolbar pill is hidden, the Windows menu bar follows the card background. The title bar also follows the card when both reviewer bars are hidden, and a pure-black card hides the window outline.
+- **Window title and icon:** The Doom Anki icon follows the Anki light or dark appearance. It appears in the Windows title bar and the macOS Dock while Anki is running. Windows 11 title-bar colors retain native Snap Layouts and resizing. When the reviewer toolbar pill is hidden, the menu bar follows the card background. The title bar also follows the card when both reviewer bars are hidden, including in OLED UI mode. The window outline is hidden in OLED UI mode or when the title bar matches a pure-black card.
 
 ### 2. Typography & Distraction-Free Layout
 - **Fonts.** Bundles `Atkinson Hyperlegible Next` and `Atkinson Hyperlegible Mono`, including their variable-weight italics. No system font installation is required. Toolbar items, buttons, and deck counts use monospaced numerals.
@@ -35,6 +35,7 @@ In **Appearance → App name**, choose **Default (Anki)**, **Doom Anki**, or **C
 - **`Alt+B`:** Toggle the toolbar and bottom buttons during review. Use solo Alt for the menu bar. The top and bottom bars return to your defaults when you re-enter review or toggle fullscreen.
 - **`Alt+0`:** Apply the configured window size and position. The default is centered at `667 × 570`.
 - **`Alt+9`:** Apply a window layout based on the shorter side of the current display. The centered preset is 90% wide and 88% tall, shifted up 1% to fit an Earth wallpaper with a halo. Change the percentages under **Window** and press the shortcut again after moving Anki to another display.
+- **`Shift+O`:** Toggle OLED black for the app UI for the current session. In review, card templates with their own OLED toggle keep their shortcut and the UI follows their OLED state.
 
 ## Settings
 
@@ -45,6 +46,7 @@ Open **Tools → Doom Anki** to configure the add-on:
 - **Shortcuts.** Change the bindings for extra Undo, review controls, fullscreen, and window layout. Tap Alt by itself to toggle the menu bar.
 - **Appearance.** Set the app name and window icon, UI and monospace font families, count typography, and answer confirmation pills under **General**. **Page text and menu bar** applies the UI font to text in Anki’s built-in browser panels, such as the deck list and review cards, and to the menu bar when the Doom Anki theme is on. Card templates can set their own fonts. **Across the UI** also applies the UI font to settings, dialogs, toolbar labels, and standard buttons. Use monospace or regular text with optional leading zeros. **Theme colors** shows deck and reviewer previews for the light and dark palettes and lets you edit the four reviewer rating colors. The reviewer preview uses the deck background as an example. Deck colors include the selected-deck highlight and the New, Learn, and Review counts. The Sync palette sits below the theme swatches, and its preview follows the toolbar pill color. The review card still determines the color around the toolbar.
 - **Settings.** Export a JSON backup, import it into the editor, or load the shipped defaults after confirmation. Imported or reset settings take effect when you click **Save Settings**.
+- **OLED UI.** Enable **Use OLED black for the UI by default** under **Appearance → Theme colors** to start with black app backgrounds. Card backgrounds still come from their templates.
 
 A fresh installation restores Anki’s saved window geometry and deck folds. Until a bar layout has been saved for a view, windowed views start with all bars visible and fullscreen views start with all bars hidden.
 

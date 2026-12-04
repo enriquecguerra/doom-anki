@@ -674,6 +674,9 @@ class DoomAnkiDialog(QDialog):
         layout = QVBoxLayout(page)
         self.chk_theme = QCheckBox("Use the Doom Anki theme")
         layout.addWidget(self.chk_theme)
+        self.chk_oled_ui = QCheckBox("Use OLED black for the UI by default")
+        layout.addWidget(self.chk_oled_ui)
+        layout.addWidget(_help("Shift+O toggles the UI on the deck screens. During review, the UI also follows supported card templates when they switch to OLED black."))
         layout.addWidget(_help(
             "The reviewer background depends on the note’s card style. "
             "This preview uses the deck background as an example."
@@ -991,6 +994,7 @@ class DoomAnkiDialog(QDialog):
         self.chk_hover_bars.setChecked(bool(cfg.get("hover_reveal_bars_in_fullscreen", True)))
         self.chk_hover_counts.setChecked(bool(cfg.get("hover_only_counts_and_intervals", True)))
         self.chk_theme.setChecked(bool(cfg.get("monokai_pro_theme", True)))
+        self.chk_oled_ui.setChecked(bool(cfg.get("oled_ui_default", False)))
         self.chk_pill.setChecked(bool(cfg.get("answer_confirmation_pill", True)))
         self.chk_smart_sync.setChecked(bool(cfg.get("smart_sync_indicator", True)))
         legacy_title = str(cfg.get("window_title", "Anki"))
@@ -1057,6 +1061,7 @@ class DoomAnkiDialog(QDialog):
         cfg["hover_reveal_bars_in_fullscreen"] = self.chk_hover_bars.isChecked()
         cfg["hover_only_counts_and_intervals"] = self.chk_hover_counts.isChecked()
         cfg["monokai_pro_theme"] = self.chk_theme.isChecked()
+        cfg["oled_ui_default"] = self.chk_oled_ui.isChecked()
         cfg["ui_font_sans"] = _ui_sans({"ui_font_sans": self.ui_font_field.currentFont().family()})
         cfg["ui_font_scope"] = self.ui_font_scope.currentData()
         cfg["ui_font_mono"] = _ui_mono({"ui_font_mono": self.mono_font_field.currentFont().family()})

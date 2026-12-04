@@ -14,6 +14,7 @@ from typing import Any, Callable
 from aqt import gui_hooks, mw
 from aqt.qt import (
     QApplication,
+    QColor,
     QCursor,
     QDialog,
     QEasingCurve,
@@ -56,6 +57,8 @@ _fullscreen_hover_timer: QTimer | None = None
 _titlebar_filter: QObject | None = None
 _review_card_rgb: tuple[int, int, int] | None = None
 _review_bg_request: str | None = None
+_review_uses_oled = False
+_oled_ui_override: bool | None = None
 _alt_menubar_filter: QObject | None = None
 _window_title_filter: QObject | None = None
 _setting_window_title: bool = False
@@ -147,11 +150,29 @@ def _configured_colors(cfg: dict[str, Any], key: str, mode: str, defaults: dict[
     }
 
 
-def _theme_css(css: str, cfg: dict[str, Any]) -> str:
-    mode = "dark" if theme_manager.night_mode else "light"
-    defaults = _THEME_DEFAULTS[mode]
-    colors = _configured_colors(cfg, "theme_colors", mode, defaults)
+def _oled_ui_active(cfg: dict[str, Any]) -> bool:
+    requested = cfg.get("oled_ui_default", False) if _oled_ui_override is None else _oled_ui_override
+    return bool(requested or (getattr(mw, "state", "") == "review" and _review_uses_oled))
+
+
+def _default_theme_mode() -> str:
+    return "dark" if theme_manager.night_mode else "light"
+
+
+def _ui_theme_colors(cfg: dict[str, Any], oled: bool) -> dict[str, str]:
+    mode = "dark" if oled else _default_theme_mode()
+    colors = _configured_colors(cfg, "theme_colors", mode, _THEME_DEFAULTS[mode])
+    if oled:
+        colors.update(canvas="#000000", chrome="#000000", controls="#242326")
+    return colors
+
+
+def _theme_css(css: str, cfg: dict[str, Any], *, oled: bool = False) -> str:
+    defaults = _THEME_DEFAULTS["dark" if oled else _default_theme_mode()]
+    colors = _ui_theme_colors(cfg, oled)
     replacements = {defaults[role]: value for role, value in colors.items() if value != defaults[role]}
+    if oled:
+        replacements["#5B595C"] = "#302E31"
     return re.sub(r"#[0-9a-fA-F]{6}\b", lambda match: replacements.get(match[0].upper(), match[0]), css)
 
 
@@ -198,6 +219,19 @@ def _get_config() -> dict[str, Any]:
 
 # --- 1. Equal-width Atkinson Mono boxes + pixel-exact centering of Browse in the top toolbar ---
 
+_TOOLBAR_PILL_CSS = """
+<style>
+body.fancy .header > .toolbar {
+    padding: 0 6px 3px;
+    gap: 2px;
+}
+body.fancy .header > .toolbar > a.hitem {
+    border-radius: 6px;
+}
+</style>
+"""
+
+
 def _build_center_browse_js(mono_font: str, equal_boxes: bool, ui_font: str | None = None) -> str:
     mono_css = ui_font or _mono_font_stack(mono_font)
     eq_flag = "true" if equal_boxes else "false"
@@ -215,11 +249,9 @@ def _build_center_browse_js(mono_font: str, equal_boxes: bool, ui_font: str | No
         var items = Array.prototype.slice.call(target.querySelectorAll('a.hitem'));
         target.style.setProperty('display', 'inline-flex', 'important');
         target.style.setProperty('align-items', 'center', 'important');
-        target.style.setProperty('gap', '0px', 'important');
         for (var i = 0; i < items.length; i++) {{
             items[i].style.setProperty('font-family', MONO, 'important');
             items[i].style.setProperty('font-variant-numeric', 'tabular-nums', 'important');
-            items[i].style.setProperty('background', 'transparent', 'important');
             items[i].style.setProperty('margin', '0px', 'important');
             if (EQUAL_BOXES) {{
                 items[i].style.setProperty('display', 'inline-flex', 'important');
@@ -239,7 +271,10 @@ def _build_center_browse_js(mono_font: str, equal_boxes: bool, ui_font: str | No
                 var w = items[j].getBoundingClientRect().width;
                 if (w > maxW) maxW = w;
             }}
-            var maxBox = Math.floor((window.innerWidth - 16) / items.length);
+            var style = window.getComputedStyle(target);
+            var insets = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+            var gaps = (parseFloat(style.columnGap) || 0) * (items.length - 1);
+            var maxBox = Math.max(1, Math.floor((window.innerWidth - 16 - insets - gaps) / items.length));
             var boxW = Math.min(Math.ceil(maxW) + 8, maxBox);
             for (var k = 0; k < items.length; k++) {{
                 items[k].style.setProperty('width', boxW + 'px', 'important');
@@ -422,13 +457,27 @@ _WATCH_REVIEW_BACKGROUND_JS = r"""
     function report() {
         frame = null;
         var color = SAMPLE_BACKGROUND;
-        if (color === lastColor || typeof pycmd !== 'function') return;
-        lastColor = color;
-        pycmd(BACKGROUND_MESSAGE + color);
+        var oled = color === 'rgb(0, 0, 0)' && document.querySelector('.note-oled-toggle');
+        var update = (oled ? 'oled:' : '') + color;
+        if (update === lastColor || typeof pycmd !== 'function') return;
+        lastColor = update;
+        pycmd(BACKGROUND_MESSAGE + update);
     }
 
     function schedule() {
         if (frame === null) frame = requestAnimationFrame(report);
+    }
+
+    function onOledShortcut(event) {
+        if (event.defaultPrevented || event.isComposing || !event.shiftKey || event.altKey ||
+                event.ctrlKey || event.metaKey || event.key.toLowerCase() !== 'o' ||
+                document.querySelector('.note-oled-toggle') || typeof pycmd !== 'function') return;
+        var target = event.composedPath()[0];
+        if (target instanceof HTMLElement &&
+                (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) pycmd(BACKGROUND_MESSAGE + 'toggle-oled-ui');
     }
 
     var observer = new MutationObserver(schedule);
@@ -436,10 +485,12 @@ _WATCH_REVIEW_BACKGROUND_JS = r"""
         subtree: true, attributes: true, childList: true, characterData: true
     });
     document.addEventListener('transitionend', schedule);
+    document.addEventListener('keydown', onOledShortcut);
 
     window.__doomStopWatchingReviewBackground = function() {
         observer.disconnect();
         document.removeEventListener('transitionend', schedule);
+        document.removeEventListener('keydown', onOledShortcut);
         if (frame !== null) cancelAnimationFrame(frame);
         window.__doomStopWatchingReviewBackground = null;
     };
@@ -461,6 +512,8 @@ def _parse_background_color(color: Any) -> tuple[int, int, int] | None:
 def _set_toolbar_surrounding_bg(color: str | None) -> None:
     if mw is None or not hasattr(mw, "toolbar") or mw.toolbar is None or not hasattr(mw.toolbar, "web"):
         return
+    if _oled_ui_active(_get_config()):
+        color = "rgb(0, 0, 0)"
     if color:
         js = (
             "(function(){"
@@ -509,20 +562,31 @@ def _sync_toolbar_bg_to_card() -> None:
 def _on_review_background_message(
     handled: tuple[bool, Any], message: str, context: Any,
 ) -> tuple[bool, Any]:
-    global _review_card_rgb
+    global _review_card_rgb, _review_uses_oled
     if handled[0] or not message.startswith(_REVIEW_BACKGROUND_MESSAGE):
         return handled
     if (
         mw is not None and mw.state == "review"
         and context is getattr(mw, "reviewer", None) and _review_bg_request is not None
     ):
-        request, separator, color = message.removeprefix(_REVIEW_BACKGROUND_MESSAGE).partition(":")
+        request, separator, update = message.removeprefix(_REVIEW_BACKGROUND_MESSAGE).partition(":")
         if separator and request == _review_bg_request:
+            if update == "toggle-oled-ui":
+                _toggle_oled_ui()
+                return True, None
+            color = update.removeprefix("oled:")
             rgb = _parse_background_color(color)
-            if (not color or rgb is not None) and rgb != _review_card_rgb:
+            oled = update.startswith("oled:") and rgb == (0, 0, 0)
+            if (not color or rgb is not None) and (rgb != _review_card_rgb or oled != _review_uses_oled):
+                cfg = _get_config()
+                previously_oled = _oled_ui_active(cfg)
                 _review_card_rgb = rgb
-                _set_toolbar_surrounding_bg(color or None)
-                _apply_review_window_colors()
+                _review_uses_oled = oled
+                if previously_oled != _oled_ui_active(cfg):
+                    _refresh_oled_ui()
+                else:
+                    _set_toolbar_surrounding_bg(color or None)
+                    _apply_review_window_colors()
     return True, None
 
 
@@ -540,9 +604,10 @@ def _sync_toolbar_bg_to_congrats(web: Any) -> None:
     if not is_current():
         return
     color = None
-    if _get_config().get("monokai_pro_theme", True):
-        mode = "dark" if theme_manager.night_mode else "light"
-        color = _configured_colors(_get_config(), "theme_colors", mode, _THEME_DEFAULTS[mode])["canvas"]
+    cfg = _get_config()
+    oled = _oled_ui_active(cfg)
+    if oled or cfg.get("monokai_pro_theme", True):
+        color = _ui_theme_colors(cfg, oled)["canvas"]
     script = f"""
 (function() {{
     if (window.location.pathname.replace(/\\/$/, '') !== '/congrats') return '';
@@ -721,6 +786,7 @@ def _on_deck_browser_did_render(deck_browser: Any) -> None:
     cfg = _get_config()
     if hasattr(deck_browser, "web"):
         deck_browser.web.eval(_CENTER_DECKLIST_JS.replace("DOOM_COUNT_DIGITS", str(_count_format(cfg, "deck")[1])))
+        _sync_deckbrowser_backing_color()
     if hasattr(deck_browser, "bottom") and hasattr(deck_browser.bottom, "web"):
         deck_browser.bottom.web.eval(_CENTER_DECK_BOTTOM_JS)
 
@@ -740,6 +806,67 @@ html, body {
 </style>
 """
 
+
+_MONOKAI_PRO_WEB_DARK_TOKENS = """
+    --canvas: #2D2A2E !important;
+    --canvas-elevated: #221F22 !important;
+    --canvas-glass: #221F22 !important;
+    --canvas-inset: #19181A !important;
+    --canvas-overlay: #221F22 !important;
+    --canvas-code: #221F22 !important;
+    --fg: #FCFCFA !important;
+    --fg-subtle: #C1C0C0 !important;
+    --fg-disabled: #727072 !important;
+    --fg-faint: #5B595C !important;
+    --fg-link: #78DCE8 !important;
+    --border: #403E41 !important;
+    --border-subtle: #403E41 !important;
+    --border-strong: #5B595C !important;
+    --border-focus: #78DCE8 !important;
+    --focus-color: #78DCE8 !important;
+    --button-bg: #403E41 !important;
+    --button-gradient-start: #403E41 !important;
+    --button-gradient-end: #403E41 !important;
+    --button-hover-bg: #5B595C !important;
+    --button-hover-border: #5B595C !important;
+    --button-active-bg: #5B595C !important;
+    --button-disabled: rgba(64, 62, 65, 0.5) !important;
+    --button-primary-bg: #1C8CA8 !important;
+    --button-primary-gradient-start: #1C8CA8 !important;
+    --button-primary-gradient-end: #1C8CA8 !important;
+    --button-primary-disabled: rgba(28, 140, 168, 0.45) !important;
+    --scrollbar-bg: #403E41 !important;
+    --scrollbar-bg-hover: #5B595C !important;
+    --scrollbar-bg-active: #727072 !important;
+    --shadow: #19181A !important;
+    --shadow-inset: #19181A !important;
+    --shadow-subtle: #221F22 !important;
+    --shadow-focus: #78DCE8 !important;
+    --accent: #78DCE8 !important;
+    --accent-card: #78DCE8 !important;
+    --accent-note: #A9DC76 !important;
+    --accent-danger: #FF6188 !important;
+    --flag-1: #FF6188 !important;
+    --flag-2: #FC9867 !important;
+    --flag-3: #A9DC76 !important;
+    --flag-4: #78DCE8 !important;
+    --flag-5: #FF6188 !important;
+    --flag-6: #78DCE8 !important;
+    --flag-7: #AB9DF2 !important;
+    --state-new: #78DCE8 !important;
+    --state-learn: #FF6188 !important;
+    --state-review: #A9DC76 !important;
+    --state-buried: #FC9867 !important;
+    --state-suspended: #FFD866 !important;
+    --state-marked: #AB9DF2 !important;
+    --highlight-bg: rgba(120, 220, 232, 0.22) !important;
+    --highlight-fg: #FCFCFA !important;
+    --selected-bg: #403E41 !important;
+    --selected-fg: #FCFCFA !important;
+    --new-count: #78DCE8 !important;
+    --learn-count: #FF6188 !important;
+    --review-count: #A9DC76 !important;
+"""
 
 _MONOKAI_PRO_WEB_CSS = """
 <style id="henry-monokai-pro-theme">
@@ -807,64 +934,7 @@ _MONOKAI_PRO_WEB_CSS = """
 
 /* Monokai Pro Dark (matching Remnesis Dark) */
 :root.night-mode, .nightMode, body.nightMode {
-    --canvas: #2D2A2E !important;
-    --canvas-elevated: #221F22 !important;
-    --canvas-glass: #221F22 !important;
-    --canvas-inset: #19181A !important;
-    --canvas-overlay: #221F22 !important;
-    --canvas-code: #221F22 !important;
-    --fg: #FCFCFA !important;
-    --fg-subtle: #C1C0C0 !important;
-    --fg-disabled: #727072 !important;
-    --fg-faint: #5B595C !important;
-    --fg-link: #78DCE8 !important;
-    --border: #403E41 !important;
-    --border-subtle: #403E41 !important;
-    --border-strong: #5B595C !important;
-    --border-focus: #78DCE8 !important;
-    --focus-color: #78DCE8 !important;
-    --button-bg: #403E41 !important;
-    --button-gradient-start: #403E41 !important;
-    --button-gradient-end: #403E41 !important;
-    --button-hover-bg: #5B595C !important;
-    --button-hover-border: #5B595C !important;
-    --button-active-bg: #5B595C !important;
-    --button-disabled: rgba(64, 62, 65, 0.5) !important;
-    --button-primary-bg: #1C8CA8 !important;
-    --button-primary-gradient-start: #1C8CA8 !important;
-    --button-primary-gradient-end: #1C8CA8 !important;
-    --button-primary-disabled: rgba(28, 140, 168, 0.45) !important;
-    --scrollbar-bg: #403E41 !important;
-    --scrollbar-bg-hover: #5B595C !important;
-    --scrollbar-bg-active: #727072 !important;
-    --shadow: #19181A !important;
-    --shadow-inset: #19181A !important;
-    --shadow-subtle: #221F22 !important;
-    --shadow-focus: #78DCE8 !important;
-    --accent: #78DCE8 !important;
-    --accent-card: #78DCE8 !important;
-    --accent-note: #A9DC76 !important;
-    --accent-danger: #FF6188 !important;
-    --flag-1: #FF6188 !important;
-    --flag-2: #FC9867 !important;
-    --flag-3: #A9DC76 !important;
-    --flag-4: #78DCE8 !important;
-    --flag-5: #FF6188 !important;
-    --flag-6: #78DCE8 !important;
-    --flag-7: #AB9DF2 !important;
-    --state-new: #78DCE8 !important;
-    --state-learn: #FF6188 !important;
-    --state-review: #A9DC76 !important;
-    --state-buried: #FC9867 !important;
-    --state-suspended: #FFD866 !important;
-    --state-marked: #AB9DF2 !important;
-    --highlight-bg: rgba(120, 220, 232, 0.22) !important;
-    --highlight-fg: #FCFCFA !important;
-    --selected-bg: #403E41 !important;
-    --selected-fg: #FCFCFA !important;
-    --new-count: #78DCE8 !important;
-    --learn-count: #FF6188 !important;
-    --review-count: #A9DC76 !important;
+DARK_WEB_TOKENS
 }
 
 body.nightMode, .nightMode body {
@@ -906,7 +976,146 @@ body:not(.nightMode).fancy:not(.flat) .toolbar {
     border: none !important;
 }
 </style>
+""".replace("DARK_WEB_TOKENS", _MONOKAI_PRO_WEB_DARK_TOKENS.strip())
+
+
+_OLED_WEB_CSS = """
+:root[data-doom-oled-ui], :root[data-doom-oled-ui] body {
+DARK_WEB_TOKENS
+    color-scheme: dark;
+    --bs-body-bg: var(--canvas) !important;
+    --bs-body-color: var(--fg) !important;
+    --bs-border-color: var(--border) !important;
+    background-color: #000000 !important;
+    color: var(--fg) !important;
+}
+:root[data-doom-oled-ui] body.fancy .toolbar,
+:root[data-doom-oled-ui] body.fancy table {
+    background: #000000 !important;
+}
+:root[data-doom-oled-ui] body.fancy tr.deck.current td {
+    background: #171619 !important;
+}
+:root[data-doom-oled-ui] body.fancy tr.deck:hover td {
+    background: #211F23 !important;
+}
+:root[data-doom-oled-ui] body .new-count:not(.zero-count):not(.doom-overview-zero) {
+    color: var(--new-count) !important;
+}
+:root[data-doom-oled-ui] body .learn-count:not(.zero-count):not(.doom-overview-zero) {
+    color: var(--learn-count) !important;
+}
+:root[data-doom-oled-ui] body .review-count:not(.zero-count):not(.doom-overview-zero) {
+    color: var(--review-count) !important;
+}
+:root[data-doom-oled-ui] body .zero-count,
+:root[data-doom-oled-ui] body .doom-overview-zero {
+    color: var(--fg-disabled) !important;
+}
+:root[data-doom-oled-ui] body a.hitem:not(#sync) {
+    color: var(--fg) !important;
+}
+:root[data-doom-oled-ui] body a.hitem:hover {
+    background: var(--button-hover-bg) !important;
+}
+:root[data-doom-oled-ui] body button {
+    --canvas: var(--button-bg);
+    color: var(--fg);
+}
+""".replace("DARK_WEB_TOKENS", _MONOKAI_PRO_WEB_DARK_TOKENS.strip())
+
+
+def _oled_web_script(cfg: dict[str, Any], enabled: bool) -> str:
+    css = _theme_css(_OLED_WEB_CSS, cfg, oled=True) if enabled else ""
+    if enabled:
+        deck = _configured_colors(cfg, "deck_colors", "dark", _DECK_COLOR_DEFAULTS["dark"])
+        css += (
+            ":root[data-doom-oled-ui] body {"
+            f"--new-count: {deck['new']} !important; --learn-count: {deck['learn']} !important; "
+            f"--review-count: {deck['due']} !important; }}"
+        )
+        css += _review_rating_rules(cfg, "dark", ":root[data-doom-oled-ui] body")
+    return f"""
+(function() {{
+    var root = document.documentElement;
+    var style = document.getElementById('doom-anki-oled-ui');
+    var css = {json.dumps(css)};
+    root.toggleAttribute('data-doom-oled-ui', !!css);
+    if (!css) {{
+        if (style) style.remove();
+        return;
+    }}
+    if (!style) {{
+        style = document.createElement('style');
+        style.id = 'doom-anki-oled-ui';
+        document.head.appendChild(style);
+    }}
+    if (style.textContent !== css) style.textContent = css;
+}})();
 """
+
+
+def _is_card_context(context: Any) -> bool:
+    return any(cls.__name__ in {"Reviewer", "Previewer", "CardLayout"} for cls in type(context).__mro__)
+
+
+def _is_card_webview(web: Any) -> bool:
+    if getattr(mw, "state", "") == "review" and web is getattr(getattr(mw, "reviewer", None), "web", None):
+        return True
+    return _is_card_context(getattr(web, "_bridge_context", None))
+
+
+def _sync_oled_webview(web: Any) -> None:
+    if not _is_card_webview(web):
+        cfg = _get_config()
+        web.eval(_oled_web_script(cfg, _oled_ui_active(cfg)))
+
+
+def _sync_deckbrowser_backing_color() -> None:
+    web = getattr(getattr(mw, "deckBrowser", None), "web", None)
+    if web is None:
+        return
+    # Qt paints the reserved viewport gutters with the page backing color.
+    page = web.page()
+    current = page.backgroundColor()
+    previous = getattr(web, "_doom_anki_deck_backing", None)
+    black = QColor("#000000")
+    if mw.state == "deckBrowser" and _oled_ui_active(_get_config()):
+        if current != black:
+            web._doom_anki_deck_backing = current
+            page.setBackgroundColor(black)
+    elif previous is not None:
+        if current == black:
+            page.setBackgroundColor(previous)
+        web._doom_anki_deck_backing = None
+
+
+def _refresh_oled_ui() -> None:
+    from aqt.webview import AnkiWebView
+
+    app = QApplication.instance()
+    if mw is None or app is None:
+        return
+    cfg = _get_config()
+    script = _oled_web_script(cfg, _oled_ui_active(cfg))
+    for web in app.allWidgets():
+        if isinstance(web, AnkiWebView) and not _is_card_webview(web):
+            web.eval(script)
+    _sync_deckbrowser_backing_color()
+    _apply_qt_monokai_theme()
+    _apply_sync_badge(_current_sync_state)
+    if mw.state == "review" and _review_card_rgb is not None:
+        red, green, blue = _review_card_rgb
+        _set_toolbar_surrounding_bg(f"rgb({red}, {green}, {blue})")
+    else:
+        _set_toolbar_surrounding_bg(None)
+        _sync_toolbar_bg_to_congrats(getattr(mw, "web", None))
+
+
+def _toggle_oled_ui() -> None:
+    global _oled_ui_override
+    _oled_ui_override = not _oled_ui_active(_get_config())
+    _refresh_oled_ui()
 
 
 def _build_deckbrowser_css(mono_font: str, monospace: bool, themed: bool, ui_font: str | None = None) -> str:
@@ -933,6 +1142,10 @@ body:not(.nightMode) tr:hover:not(.top-level-drag-row) td {
 """
     return f"""
 <style id="henry-deckbrowser-style">
+html {{
+    overflow-y: auto;
+    scrollbar-gutter: stable both-edges;
+}}
 table + br:has(+ #studiedToday) {{ display: none; }}
 /* The fancy toolbar's web view extends 5px below the pill. */
 body.fancy #studiedToday {{ margin-block-start: calc(2em + 5px); }}
@@ -987,22 +1200,27 @@ body:not(.nightMode) {
 """
 
 
-def _review_rating_css(cfg: dict[str, Any]) -> str:
+def _review_rating_rules(cfg: dict[str, Any], mode: str, body: str) -> str:
     rules = []
-    for mode, body in (("dark", "body.nightMode"), ("light", "body:not(.nightMode)")):
-        colors = _configured_colors(cfg, "rating_colors", mode, _RATING_DEFAULTS[mode])
-        hover_text = "#19181A" if mode == "dark" else "#FAF4F2"
-        for ease, color in enumerate(colors.values(), 1):
-            selector = f'{body} button[data-ease="{ease}"]'
-            rgb = ", ".join(str(int(color[index:index + 2], 16)) for index in (1, 3, 5))
-            rules.append(
-                f"{selector} {{color: {color} !important; "
-                f"background: rgba({rgb}, {_RATING_FILL_ALPHA[mode]}) !important; "
-                f"border: 1px solid rgba({rgb}, {_RATING_BORDER_ALPHA}) !important;}}"
-                f"{selector}:hover {{color: {hover_text} !important; background: {color} !important; "
-                f"border-color: {color} !important;}}"
-                f"{selector} .nobold, {selector}:hover .nobold {{color: {color} !important;}}"
-            )
+    colors = _configured_colors(cfg, "rating_colors", mode, _RATING_DEFAULTS[mode])
+    hover_text = "#19181A" if mode == "dark" else "#FAF4F2"
+    for ease, color in enumerate(colors.values(), 1):
+        selector = f'{body} button[data-ease="{ease}"]'
+        rgb = ", ".join(str(int(color[index:index + 2], 16)) for index in (1, 3, 5))
+        rules.append(
+            f"{selector} {{color: {color} !important; "
+            f"background: rgba({rgb}, {_RATING_FILL_ALPHA[mode]}) !important; "
+            f"border: 1px solid rgba({rgb}, {_RATING_BORDER_ALPHA}) !important;}}"
+            f"{selector}:hover {{color: {hover_text} !important; background: {color} !important; "
+            f"border-color: {color} !important;}}"
+            f"{selector} .nobold, {selector}:hover .nobold {{color: {color} !important;}}"
+        )
+    return "\n".join(rules)
+
+
+def _review_rating_css(cfg: dict[str, Any]) -> str:
+    rules = (_review_rating_rules(cfg, "dark", "body.nightMode"),
+             _review_rating_rules(cfg, "light", "body:not(.nightMode)"))
     return "<style>" + "\n".join(rules) + "</style>"
 
 
@@ -1270,6 +1488,10 @@ QToolTip {
 """
 
 
+# DWMWA_COLOR_NONE disables the outline while retaining the native frame.
+_DWM_COLOR_NONE = 0xFFFFFFFE
+
+
 def _rgb_to_colorref(r: int, g: int, b: int) -> int:
     return (r & 0xFF) | ((g & 0xFF) << 8) | ((b & 0xFF) << 16)
 
@@ -1291,10 +1513,11 @@ def _sync_review_menubar_color() -> None:
     current = menu_bar.styleSheet()
     style = current.partition(marker)[0]
     toolbar = getattr(mw, "toolbarWeb", None)
+    cfg = _get_config()
     if (
         getattr(mw, "state", "") == "review" and _review_card_rgb is not None
         and toolbar is not None and toolbar.isHidden()
-        and _get_config().get("monokai_pro_theme", True)
+        and (cfg.get("monokai_pro_theme", True) or _oled_ui_active(cfg))
     ):
         red, green, blue = _review_card_rgb
         text = f"#{_caption_text_color(_review_card_rgb):06x}"
@@ -1316,14 +1539,14 @@ def _apply_windows_titlebar_color(widget: QWidget, *, reset: bool = False) -> No
     if sys.platform != "win32":
         return
     cfg = _get_config()
-    if not reset and not cfg.get("monokai_pro_theme", True):
+    oled = _oled_ui_active(cfg)
+    if not reset and not oled and not cfg.get("monokai_pro_theme", True):
         return
     try:
         hwnd = int(widget.winId())
         if not hwnd:
             return
-        mode = "dark" if theme_manager.night_mode else "light"
-        colors = _configured_colors(cfg, "theme_colors", mode, _THEME_DEFAULTS[mode])
+        colors = _ui_theme_colors(cfg, oled)
 
         def colorref(role: str) -> int:
             hex_color = colors[role].removeprefix("#")
@@ -1333,14 +1556,16 @@ def _apply_windows_titlebar_color(widget: QWidget, *, reset: bool = False) -> No
         if reset:
             # DWMWA_COLOR_DEFAULT restores the system colors.
             caption = text = border = 0xFFFFFFFF
-        elif widget is mw and mw.state == "review" and _review_card_rgb is not None:
-            bars = (getattr(mw, "toolbarWeb", None), getattr(mw, "bottomWeb", None))
-            if all(bar is not None and bar.isHidden() for bar in bars):
-                caption = _rgb_to_colorref(*_review_card_rgb)
-                text = _caption_text_color(_review_card_rgb)
-                if _review_card_rgb == (0, 0, 0):
-                    # DWMWA_COLOR_NONE hides the border without removing the native frame.
-                    border = 0xFFFFFFFE
+        elif widget is mw:
+            if oled:
+                border = _DWM_COLOR_NONE
+            if mw.state == "review" and _review_card_rgb is not None:
+                bars = (getattr(mw, "toolbarWeb", None), getattr(mw, "bottomWeb", None))
+                if all(bar is not None and bar.isHidden() for bar in bars):
+                    caption = _rgb_to_colorref(*_review_card_rgb)
+                    text = _caption_text_color(_review_card_rgb)
+                    if _review_card_rgb == (0, 0, 0):
+                        border = _DWM_COLOR_NONE
 
         dwmapi = ctypes.windll.dwmapi
         for attr, val in ((35, caption), (36, text), (34, border)):
@@ -1357,15 +1582,15 @@ def _apply_windows_titlebar_color(widget: QWidget, *, reset: bool = False) -> No
 
 class _TitlebarColorFilter(QObject):
     def eventFilter(self, obj: Any, event: Any) -> bool:
-        if event is None:
+        if event is None or QApplication.closingDown():
             return False
         event_type = event.type()
         if event_type == QEvent.Type.Show and isinstance(obj, (QMainWindow, QDialog)):
             QTimer.singleShot(0, lambda w=obj: _apply_windows_titlebar_color(w))
         elif (
-            mw is not None
+            event_type in (QEvent.Type.Show, QEvent.Type.Hide)
+            and mw is not None
             and (obj is getattr(mw, "toolbarWeb", None) or obj is getattr(mw, "bottomWeb", None))
-            and event_type in (QEvent.Type.Show, QEvent.Type.Hide)
         ):
             QTimer.singleShot(0, _apply_review_window_colors)
         return False
@@ -1403,15 +1628,16 @@ def _apply_qt_monokai_theme() -> None:
     _apply_ui_font(app, cfg)
     marker = "/* HENRY_MONOKAI_PRO */"
     existing = (app.styleSheet() or "").split(marker, 1)[0].rstrip()
-    if not cfg.get("monokai_pro_theme", True):
+    oled = _oled_ui_active(cfg)
+    if not oled and not cfg.get("monokai_pro_theme", True):
         app.setStyleSheet(existing)
         _sync_review_menubar_color()
         if _titlebar_filter is not None:
             _apply_all_titlebars(reset=True)
         return
-    qss = _MONOKAI_PRO_QT_DARK_QSS if theme_manager.night_mode else _MONOKAI_PRO_QT_LIGHT_QSS
+    qss = _MONOKAI_PRO_QT_DARK_QSS if oled or theme_manager.night_mode else _MONOKAI_PRO_QT_LIGHT_QSS
     qss = qss.replace("'Atkinson Hyperlegible Next'", json.dumps(_ui_sans(cfg), ensure_ascii=False))
-    app.setStyleSheet(existing + "\n" + marker + "\n" + _theme_css(qss, cfg))
+    app.setStyleSheet(existing + "\n" + marker + "\n" + _theme_css(qss, cfg, oled=oled))
     if sys.platform == "win32":
         if _titlebar_filter is None:
             _titlebar_filter = _TitlebarColorFilter(app)
@@ -1421,12 +1647,16 @@ def _apply_qt_monokai_theme() -> None:
 
 
 def _on_theme_did_change() -> None:
-    _apply_qt_monokai_theme()
+    _refresh_oled_ui()
+    QTimer.singleShot(0, _sync_deckbrowser_backing_color)
     _apply_window_identity()
-    _apply_sync_badge(_current_sync_state)
     _sync_toolbar_bg_to_card()
-    if mw is not None:
-        _sync_toolbar_bg_to_congrats(getattr(mw, "web", None))
+
+
+def _on_profile_did_open_appearance() -> None:
+    global _oled_ui_override
+    _oled_ui_override = None
+    _refresh_oled_ui()
 
 
 def _on_webview_will_set_content(web_content: Any, context: Any) -> None:
@@ -1448,6 +1678,8 @@ def _on_webview_will_set_content(web_content: Any, context: Any) -> None:
 
     ctx_name = type(context).__name__
     css_joined = " ".join(getattr(web_content, "css", []) or [])
+    if "css/toolbar.css" in css_joined:
+        web_content.head += _TOOLBAR_PILL_CSS
     if ctx_name == "DeckBrowser":
         themed = bool(cfg.get("monokai_pro_theme", True))
         css = _build_deckbrowser_css(mono, _count_format(cfg, "deck")[0], themed, wide_font)
@@ -1489,6 +1721,8 @@ body table:has(#study) :is(.new-count, .learn-count, .review-count, .bury-count)
 
     if cfg.get("stable_card_scrollbar_gutter", True) and mw and hasattr(mw, "reviewer") and context is mw.reviewer:
         web_content.head += _OVERLAY_SCROLLBAR_CSS
+    if _oled_ui_active(cfg) and not _is_card_context(context) and not reviewer_card:
+        web_content.head += f"<script>{_oled_web_script(cfg, True)}</script>"
 
 
 # --- 2. Map Z to Undo ---
@@ -1711,7 +1945,7 @@ def _toggle_fullscreen() -> None:
 
 
 def _on_state_did_change(new_state: Any, old_state: Any) -> None:
-    global _manual_controls, _review_bg_request, _review_card_rgb
+    global _manual_controls, _review_bg_request, _review_card_rgb, _review_uses_oled
     if mw is None:
         return
     if new_state == "review" and old_state != "review":
@@ -1719,16 +1953,22 @@ def _on_state_did_change(new_state: Any, old_state: Any) -> None:
         _menubar_overrides.pop("review_windowed", None)
         _menubar_overrides.pop("review_fullscreen", None)
     if new_state != "review":
+        had_review_oled = _review_uses_oled
         _review_bg_request = None
         _review_card_rgb = None
+        _review_uses_oled = False
         if old_state == "review":
             web = getattr(getattr(mw, "reviewer", None), "web", None)
             if web is not None:
                 web.eval("window.__doomStopWatchingReviewBackground?.();")
-        _set_toolbar_surrounding_bg(None)
-        _apply_review_window_colors()
+        if had_review_oled:
+            _refresh_oled_ui()
+        else:
+            _set_toolbar_surrounding_bg(None)
+            _apply_review_window_colors()
     _update_undo_shortcut()
     _sync_bars_visibility()
+    _sync_deckbrowser_backing_color()
 
 
 def _reset_window_size() -> None:
@@ -1964,6 +2204,14 @@ class _AltMenuBarFilter(QObject):
             return False
         if etype == QEvent.Type.KeyPress:
             key = event.key()
+            if (
+                key == Qt.Key.Key_O and event.modifiers() == Qt.KeyboardModifier.ShiftModifier
+                and mw.isActiveWindow() and mw.state in ("deckBrowser", "overview")
+                and not isinstance(QApplication.focusWidget(), (QLineEdit, QTextEdit, QPlainTextEdit))
+            ):
+                if not event.isAutoRepeat():
+                    _toggle_oled_ui()
+                return True
             nvkey = int(event.nativeVirtualKey()) if (sys.platform == "win32" and hasattr(event, "nativeVirtualKey")) else 0
 
             if self._is_alt_event(event):
@@ -2213,7 +2461,7 @@ def _apply_sync_badge(state: str) -> None:
         return
     cfg = _get_config()
     enabled = cfg.get("smart_sync_indicator", True)
-    mode = "dark" if theme_manager.night_mode else "light"
+    mode = "dark" if _oled_ui_active(cfg) else _default_theme_mode()
     colors = _configured_colors(cfg, "sync_colors", mode, _SYNC_DEFAULTS[mode])
     color = colors.get(state, colors["synced"]) if enabled else None
     tip = _SYNC_TOOLTIPS.get(state, "Sync") if enabled else "Sync"
@@ -2379,11 +2627,18 @@ _tools_action: Any = None
 def _open_doom_settings() -> None:
     from .dialog import DoomAnkiDialog
 
+    oled_default = bool(_get_config().get("oled_ui_default", False))
+
     def _on_saved(_cfg: dict[str, Any]) -> None:
-        global _manual_controls
+        global _manual_controls, _oled_ui_override
+        nonlocal oled_default
         _manual_controls = None
+        saved_oled_default = bool(_cfg.get("oled_ui_default", False))
+        if oled_default != saved_oled_default:
+            _oled_ui_override = None
+            oled_default = saved_oled_default
         _menubar_overrides.clear()
-        _apply_qt_monokai_theme()
+        _refresh_oled_ui()
         _apply_window_identity()
         _setup_fullscreen_shortcuts()
         _sync_bars_visibility()
@@ -2458,6 +2713,7 @@ def _init() -> None:
     gui_hooks.webview_did_receive_js_message.append(_on_review_background_message)
     if hasattr(gui_hooks, "webview_did_inject_style_into_page"):
         gui_hooks.webview_did_inject_style_into_page.append(_sync_toolbar_bg_to_congrats)
+        gui_hooks.webview_did_inject_style_into_page.append(_sync_oled_webview)
     gui_hooks.state_did_change.append(_on_state_did_change)
     if hasattr(gui_hooks, "sync_did_finish"):
         gui_hooks.sync_did_finish.append(_on_sync_did_finish)
@@ -2465,7 +2721,7 @@ def _init() -> None:
         gui_hooks.theme_did_change.append(_on_theme_did_change)
     gui_hooks.collection_did_load.append(_apply_startup_deck_folding)
     gui_hooks.profile_did_open.append(_apply_startup_layout)
-    gui_hooks.profile_did_open.append(_apply_qt_monokai_theme)
+    gui_hooks.profile_did_open.append(_on_profile_did_open_appearance)
     gui_hooks.profile_did_open.append(_apply_window_identity)
     gui_hooks.profile_did_open.append(_on_profile_did_open_sync)
     _apply_qt_monokai_theme()

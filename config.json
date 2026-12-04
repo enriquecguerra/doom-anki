@@ -1,5 +1,6 @@
 {
     "monokai_pro_theme": true,
+    "oled_ui_default": false,
     "center_toolbar_on_browse": true,
     "equal_width_toolbar_items": true,
     "center_counts_on_learn": true,
