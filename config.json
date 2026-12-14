@@ -52,6 +52,8 @@
     "deck_counts_monospace": true,
     "deck_counts_leading_zeros": true,
     "deck_count_digits": 4,
+    "deck_counts_display": "show",
+    "begin_session_hide_counts": false,
     "review_counts_monospace": true,
     "review_counts_leading_zeros": true,
     "review_count_digits": 4,

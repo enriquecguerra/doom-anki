@@ -44,9 +44,9 @@ from aqt.utils import askUser, showWarning, tooltip
 from .start_shortcut import update_start_shortcut, validate_app_name
 
 from . import (
-    _BAR_NAMES, _DECK_COLOR_DEFAULTS, _RATING_BORDER_ALPHA, _RATING_DEFAULTS, _RATING_FILL_ALPHA,
+    _BAR_NAMES, _DECK_COLOR_DEFAULTS, _DECK_COUNTS_DISPLAY_MODES, _RATING_BORDER_ALPHA, _RATING_DEFAULTS, _RATING_FILL_ALPHA,
     _SYNC_DEFAULTS, _THEME_DEFAULTS, _WALLPAPER_LAYOUT_DEFAULTS, _WINDOW_ANCHORS,
-    _configured_colors, _count_format, _fit_wallpaper_window, _startup_window_mode, _ui_mono, _ui_sans,
+    _configured_colors, _count_format, _deck_counts_display, _fit_wallpaper_window, _startup_window_mode, _ui_mono, _ui_sans,
     _view_bar_defaults, _window_rect,
 )
 
@@ -136,12 +136,15 @@ class _AnkiPreview(QWidget):
         self.ui_font = "Atkinson Hyperlegible Next"
         self.mono_font = "Atkinson Hyperlegible Mono"
         self.use_ui_font_for_controls = False
+        self.deck_counts_display = "show"
+        self.begin_session_hide_counts = False
         self.setMinimumHeight(186)
         self.setAccessibleName("Reviewer preview" if reviewer else "Deck screen preview")
 
     def set_palette(
         self, colors: dict[str, str], mode: str, ratings: dict[str, str], decks: dict[str, str],
-        ui_font: str, mono_font: str, all_surfaces: bool,
+        ui_font: str, mono_font: str, all_surfaces: bool, deck_counts_display: str = "show",
+        begin_session_hide_counts: bool = False,
     ) -> None:
         self.colors = colors
         self.rating_colors = ratings
@@ -150,6 +153,8 @@ class _AnkiPreview(QWidget):
         self.ui_font = ui_font
         self.mono_font = mono_font
         self.use_ui_font_for_controls = all_surfaces
+        self.deck_counts_display = deck_counts_display
+        self.begin_session_hide_counts = begin_session_hide_counts
         self.update()
 
     def paintEvent(self, _event: Any) -> None:
@@ -212,16 +217,32 @@ class _AnkiPreview(QWidget):
                 panel(x, 211, 51, 22, fill, 9, outline)
                 label(x, 211, 51, 22, role.title(), accent, 10, mono=not self.use_ui_font_for_controls)
         else:
-            panel(24, 77, 312, 70, c["chrome"], 9)
-            label(36, 82, 142, 19, "Deck", c["text"], 11, left=True, bold=True)
-            for i, value in enumerate(("New", "Learn", "Review")):
-                label(178 + 47 * i, 82, 44, 19, value, c["text"], 11, bold=True)
-            panel(34, 105, 292, 1, c["muted"])
-            panel(34, 113, 292, 24, self.deck_colors["selected"], 6)
-            label(41, 113, 137, 24, "+ " + self.deck_name, c["text"], left=True, mono=not self.use_ui_font_for_controls)
-            for i, (role, value) in enumerate(zip(("new", "learn", "due"), ("0004", "0002", "0012"))):
-                label(178 + 47 * i, 113, 44, 24, value, self.deck_colors[role], mono=True)
-            label(15, 165, 330, 17, "Studied 16 cards today", c["text"])
+            if self.deck_counts_display == "start_studying":
+                panel(92, 92, 176, 30, c["chrome"], 8)
+                hide = self.begin_session_hide_counts
+                label(92, 92, 176, 30, "Begin Session" if hide else "Begin Session \u00b7 24 cards", c["text"], 11, bold=True, mono=not self.use_ui_font_for_controls)
+                if not hide:
+                    label(92, 126, 176, 16, "Due across 2 decks", c["muted"], 9)
+                label(92, 130 if hide else 146, 176, 18, "Choose deck", c["muted"], 9)
+            else:
+                panel(24, 77, 312, 70, c["chrome"], 9)
+                label(36, 82, 142, 19, "Deck", c["text"], 11, left=True, bold=True)
+                for i, value in enumerate(("New", "Learn", "Review")):
+                    label(178 + 47 * i, 82, 44, 19, value, c["text"], 11, bold=True)
+                panel(34, 105, 292, 1, c["muted"])
+                panel(34, 113, 292, 24, self.deck_colors["selected"], 6)
+                label(41, 113, 137, 24, "+ " + self.deck_name, c["text"], left=True, mono=not self.use_ui_font_for_controls)
+                for i, (role, value) in enumerate(zip(("new", "learn", "due"), ("0004", "0002", "0012"))):
+                    if self.deck_counts_display == "blur":
+                        halo = QColor(self.deck_colors[role])
+                        halo.setAlphaF(0.28)
+                        core = QColor(self.deck_colors[role])
+                        core.setAlphaF(0.62)
+                        panel(184 + 47 * i, 120, 32, 10, halo, 5)
+                        panel(188 + 47 * i, 122, 24, 6, core, 3)
+                    else:
+                        label(178 + 47 * i, 113, 44, 24, value, self.deck_colors[role], mono=True)
+                label(15, 165, 330, 17, "Studied 16 cards today", c["text"])
             for i, title in enumerate(("Get Decks", "Create Deck", "Import File")):
                 x = 44 + i * 92
                 panel(x, 208, 88, 22, c["controls"], 8)
@@ -663,6 +684,25 @@ class DoomAnkiDialog(QDialog):
             "Default: monospace with four digits (0007). Padding adds up to four leading zeros. "
             "Counts above 9,999 are displayed as >9999."
         ))
+        self.deck_counts_display_choice = _compact_combo()
+        self.deck_counts_display_choice.addItem("Show counts (default)", "show")
+        self.deck_counts_display_choice.addItem("Blur counts (click counts to reveal all)", "blur")
+        self.deck_counts_display_choice.addItem("Start Studying only (hide counts)", "start_studying")
+        self.deck_counts_display_choice.currentIndexChanged.connect(lambda _: self._update_palette("theme_colors"))
+        form.addRow("Deck screen counts", self.deck_counts_display_choice)
+        self.chk_begin_session_hide_counts = QCheckBox("Hide card and deck counts on the Begin Session button")
+        self.chk_begin_session_hide_counts.toggled.connect(lambda _: self._update_palette("theme_colors"))
+        self.deck_counts_display_choice.currentIndexChanged.connect(
+            lambda _: self.chk_begin_session_hide_counts.setEnabled(
+                self.deck_counts_display_choice.currentData() == "start_studying"
+            )
+        )
+        form.addRow(self.chk_begin_session_hide_counts)
+        form.addRow(_help(
+            "Blur keeps the New, Learn, and Review colors visible behind a soft blur. Clicking any count reveals all counts on the screen. "
+            "Start Studying hides counts on the deck list and overview. The deck list shows one Begin Session button with the total due. "
+            "It studies the top-level deck with the most cards due, then moves to the next one until none are left. A toggle still lets you choose a deck."
+        ))
         self.chk_pill = QCheckBox("Colored answer confirmation pills")
         form.addRow(self.chk_pill)
         layout.addWidget(numbers)
@@ -876,6 +916,8 @@ class DoomAnkiDialog(QDialog):
                 raise ValueError(f"Invalid shortcut or state in {key}.")
             if key == "view_bar_layouts" and not all(isinstance(item, str) for item in value.values()):
                 raise ValueError("Invalid view bar layout.")
+            if key == "deck_counts_display" and value not in _DECK_COUNTS_DISPLAY_MODES:
+                raise ValueError("Invalid deck counts display mode.")
             if key in optional and isinstance(example, dict):
                 item_type = bool if key in ("view_bar_controls", "_remembered_view_bars") else str
                 if not all(isinstance(item, dict) and all(type(v) is item_type for v in item.values())
@@ -942,7 +984,11 @@ class DoomAnkiDialog(QDialog):
             wide = self.ui_font_scope.currentData() == "all"
             decks = self.palette_values["deck_colors", mode]
             mono = _ui_mono({"ui_font_mono": self.mono_font_field.currentFont().family()})
-            preview.set_palette(colors, mode, ratings, decks, font, mono, wide)
+            counts_mode = self.deck_counts_display_choice.currentData() or "show"
+            preview.set_palette(
+                colors, mode, ratings, decks, font, mono, wide, counts_mode,
+                self.chk_begin_session_hide_counts.isChecked(),
+            )
             self.reviewer_preview.set_palette(colors, mode, ratings, decks, font, mono, wide)
         else:
             preview.setStyleSheet(f"background-color: {colors['chrome']}; padding: 12px; border-radius: 8px;")
@@ -1014,6 +1060,10 @@ class DoomAnkiDialog(QDialog):
             digits.setValue(int(cfg.get(f"{view}_count_digits", count or 4)) or 4)
             leading.setChecked(count > 1)
             digits.setEnabled(leading.isChecked())
+        counts_display_idx = self.deck_counts_display_choice.findData(_deck_counts_display(cfg))
+        self.deck_counts_display_choice.setCurrentIndex(max(0, counts_display_idx))
+        self.chk_begin_session_hide_counts.setChecked(cfg.get("begin_session_hide_counts", False) is True)
+        self.chk_begin_session_hide_counts.setEnabled(_deck_counts_display(cfg) == "start_studying")
         for mode in ("light", "dark"):
             self.palette_values["theme_colors", mode] = _configured_colors(cfg, "theme_colors", mode, _THEME_DEFAULTS[mode])
             self.palette_values["sync_colors", mode] = _configured_colors(cfg, "sync_colors", mode, _SYNC_DEFAULTS[mode])
@@ -1082,6 +1132,8 @@ class DoomAnkiDialog(QDialog):
             cfg[f"{view}_counts_monospace"] = font.currentData()
             cfg[f"{view}_counts_leading_zeros"] = leading.isChecked()
             cfg[f"{view}_count_digits"] = digits.value()
+        cfg["deck_counts_display"] = self.deck_counts_display_choice.currentData() or "show"
+        cfg["begin_session_hide_counts"] = self.chk_begin_session_hide_counts.isChecked()
         for key in ("theme_colors", "sync_colors", "rating_colors", "deck_colors"):
             cfg[key] = {mode: dict(self.palette_values[key, mode]) for mode in ("light", "dark")}
         cfg["answer_confirmation_pill"] = self.chk_pill.isChecked()

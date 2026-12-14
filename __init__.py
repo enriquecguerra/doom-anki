@@ -202,6 +202,116 @@ def _wide_ui_font(cfg: dict[str, Any]) -> str | None:
     return _ui_font_stack(cfg) if cfg.get("ui_font_scope", "all") == "all" else None
 
 
+_DECK_COUNTS_DISPLAY_MODES = ("show", "blur", "start_studying")
+_START_STUDYING_MESSAGE = "doom-anki-start-studying"
+
+
+def _deck_counts_display(cfg: dict[str, Any]) -> str:
+    mode = str(cfg.get("deck_counts_display", "show")).strip()
+    return mode if mode in _DECK_COUNTS_DISPLAY_MODES else "show"
+
+
+def _top_level_due_decks() -> list[tuple[int, str, int]]:
+    """Return (deck_id, name, due) for top-level decks with cards due, most due first.
+
+    Due is new + learning + review from the scheduler's deck tree, so it respects
+    each deck's daily limits the same way Anki's deck list does.
+    """
+    col = getattr(mw, "col", None) if mw is not None else None
+    if col is None:
+        return []
+    try:
+        top_nodes = list(getattr(col.sched.deck_due_tree(), "children", ()))
+    except Exception:
+        return []
+    decks: list[tuple[int, str, int]] = []
+    for node in top_nodes:
+        due = (
+            int(getattr(node, "new_count", 0))
+            + int(getattr(node, "learn_count", 0))
+            + int(getattr(node, "review_count", 0))
+        )
+        if due > 0:
+            name = str(getattr(node, "name", "") or "").split("::")[-1]
+            decks.append((int(getattr(node, "deck_id", 0)), name, due))
+    decks.sort(key=lambda item: item[2], reverse=True)
+    return decks
+
+
+# Auto session: study the top-level deck with the most due cards, then move on
+# to the next top-level deck with cards due until none are left.
+_auto_session_active = False
+_auto_session_visited: set[int] = set()
+
+
+def _end_auto_session() -> None:
+    global _auto_session_active
+    _auto_session_active = False
+    _auto_session_visited.clear()
+
+
+def _start_next_auto_session_deck() -> bool:
+    """Select the next due top-level deck and open the reviewer. False when none are left."""
+    global _auto_session_active
+    if mw is None or getattr(mw, "col", None) is None:
+        _end_auto_session()
+        return False
+    remaining = [d for d in _top_level_due_decks() if d[0] not in _auto_session_visited]
+    if not remaining:
+        _end_auto_session()
+        return False
+    did = remaining[0][0]
+    _auto_session_active = True
+    _auto_session_visited.add(did)
+    mw.col.decks.select(did)
+    try:
+        mw.col.startTimebox()
+    except Exception:
+        pass
+    mw.moveToState("review")
+    return True
+
+
+def _current_deck_has_queued_cards() -> bool:
+    try:
+        queued = mw.col.sched.get_queued_cards(fetch_limit=1)
+        return len(getattr(queued, "cards", ())) > 0
+    except Exception:
+        return False
+
+
+def _on_auto_session_state_change(new_state: Any, old_state: Any) -> None:
+    if not _auto_session_active or mw is None:
+        return
+    if new_state == "review":
+        return
+    if new_state == "overview" and old_state == "review" and not _current_deck_has_queued_cards():
+        # The reviewer ran out of cards for this deck: go on to the next one.
+        def advance() -> None:
+            if not _auto_session_active:
+                return
+            if not _start_next_auto_session_deck() and mw is not None:
+                mw.moveToState("deckBrowser")
+
+        QTimer.singleShot(0, advance)
+        return
+    # The user left the session on purpose (Decks, Browse, Escape with cards left).
+    _end_auto_session()
+
+
+def _on_start_studying_message(
+    handled: tuple[bool, Any], message: str, context: Any,
+) -> tuple[bool, Any]:
+    if handled[0] or message != _START_STUDYING_MESSAGE:
+        return handled
+    if mw is None or getattr(mw, "col", None) is None:
+        return True, None
+    _end_auto_session()
+    if not _start_next_auto_session_deck():
+        mw.deckBrowser.refresh()
+    return True, None
+
+
 def _count_format(cfg: dict[str, Any], view: str) -> tuple[bool, int]:
     legacy = "center_counts_on_learn" if view == "review" else "center_decklist_on_browse"
     monospace = bool(cfg.get(f"{view}_counts_monospace", cfg.get(legacy, True)))
@@ -647,6 +757,20 @@ def _on_reviewer_did_show_answer(card: Any) -> None:
 _CENTER_DECKLIST_JS = r"""
 (function() {
     window.__doomDeckDigits = DOOM_COUNT_DIGITS;
+    window.__doomDeckCountsMode = DOOM_COUNTS_MODE;
+    window.__doomStartState = {
+        total: DOOM_START_TOTAL,
+        deckCount: DOOM_START_DECK_COUNT,
+        hideCounts: DOOM_START_HIDE_COUNTS,
+        cmd: DOOM_START_CMD,
+    };
+
+    var root = document.documentElement;
+    root.setAttribute('data-doom-counts-mode', window.__doomDeckCountsMode);
+    if (window.__doomDeckCountsMode !== 'blur') {
+        root.removeAttribute('data-doom-counts-revealed');
+    }
+
     function padCount(el) {
         var raw = (el.textContent || '').trim();
         if (!/^\d+$/.test(raw)) return;
@@ -654,6 +778,106 @@ _CENTER_DECKLIST_JS = r"""
         var next = count.length > 4 ? '>9999' : count.padStart(window.__doomDeckDigits, '0');
         if (next !== raw) el.textContent = next;
     }
+
+    function ensureStartCard(tbl) {
+        var existing = document.getElementById('doom-start-card');
+        if (window.__doomDeckCountsMode !== 'start_studying') {
+            if (existing) existing.remove();
+            root.removeAttribute('data-doom-decks-open');
+            return;
+        }
+        var st = window.__doomStartState || { total: 0, deckCount: 0, hideCounts: false, cmd: '' };
+        var card = existing;
+        if (!card) {
+            card = document.createElement('div');
+            card.id = 'doom-start-card';
+
+            var btn = document.createElement('button');
+            btn.id = 'doom-start-btn';
+            btn.type = 'button';
+            btn.addEventListener('click', function() {
+                if (btn.disabled) return;
+                var cur = window.__doomStartState;
+                if (cur && cur.cmd && typeof pycmd === 'function') {
+                    pycmd(cur.cmd);
+                }
+            });
+
+            var done = document.createElement('div');
+            done.className = 'doom-start-done';
+
+            var toggle = document.createElement('button');
+            toggle.id = 'doom-toggle-decks-btn';
+            toggle.type = 'button';
+            toggle.addEventListener('click', function() {
+                var open = root.toggleAttribute('data-doom-decks-open');
+                toggle.textContent = open ? 'Hide decks' : 'Choose deck';
+                requestAnimationFrame(alignDecklist);
+            });
+
+            card.appendChild(btn);
+            card.appendChild(done);
+            card.appendChild(toggle);
+            if (tbl && tbl.parentElement) {
+                tbl.parentElement.insertBefore(card, tbl);
+            } else {
+                document.body.insertBefore(card, document.body.firstChild);
+            }
+        }
+        var hasDue = st.total > 0;
+        var decksOpen = root.hasAttribute('data-doom-decks-open');
+        var sig = st.total + '|' + st.deckCount + '|' + (st.hideCounts ? '1' : '0') + '|' + (decksOpen ? '1' : '0');
+        if (card.getAttribute('data-doom-sig') === sig) {
+            return;
+        }
+        card.setAttribute('data-doom-sig', sig);
+        card.setAttribute('data-caught-up', hasDue ? '0' : '1');
+        var startBtn = card.querySelector('#doom-start-btn');
+        if (startBtn) {
+            startBtn.disabled = !hasDue;
+            startBtn.textContent = '';
+            var label = document.createElement('span');
+            label.className = 'doom-start-label';
+            label.textContent = 'Begin Session';
+            var sep = document.createElement('span');
+            sep.className = 'doom-start-sep';
+            sep.textContent = ' \u00b7 ';
+            var count = document.createElement('span');
+            count.className = 'doom-start-count';
+            count.textContent = st.total + (st.total === 1 ? ' card' : ' cards');
+            var inner = document.createElement('span');
+            inner.className = 'doom-start-inner';
+            inner.appendChild(label);
+            if (!st.hideCounts) {
+                inner.appendChild(sep);
+                inner.appendChild(count);
+            }
+            startBtn.appendChild(inner);
+            startBtn.title = hasDue
+                ? 'Studies the top-level deck with the most cards due, then the next, until none are left'
+                : '';
+        }
+        var doneEl = card.querySelector('.doom-start-done');
+        if (doneEl) {
+            if (!hasDue) {
+                doneEl.textContent = 'All caught up. No cards due.';
+                doneEl.style.display = '';
+            } else if (st.hideCounts) {
+                doneEl.textContent = '';
+                doneEl.style.display = 'none';
+            } else {
+                doneEl.textContent = st.deckCount === 1
+                    ? 'Due in 1 deck'
+                    : 'Due across ' + st.deckCount + ' decks';
+                doneEl.style.display = '';
+            }
+        }
+        var toggleBtn = card.querySelector('#doom-toggle-decks-btn');
+        if (toggleBtn) {
+            toggleBtn.textContent = decksOpen ? 'Hide decks' : 'Choose deck';
+        }
+    }
+
     function formatDeckTable(tbl) {
         const countHeaders = tbl.querySelectorAll('tr:first-child th.count');
         const reviewHeader = countHeaders[2];
@@ -686,6 +910,12 @@ _CENTER_DECKLIST_JS = r"""
                 }
             } else {
                 padCount(cell);
+                if (window.__doomDeckCountsMode === 'blur' && cell.childNodes.length > 0 && !cell.querySelector('span')) {
+                    var wrap = document.createElement('span');
+                    wrap.textContent = cell.textContent;
+                    cell.textContent = '';
+                    cell.appendChild(wrap);
+                }
             }
         }
     }
@@ -693,11 +923,14 @@ _CENTER_DECKLIST_JS = r"""
     function alignDecklist() {
         var viewCenter = window.innerWidth / 2.0;
         var tables = document.querySelectorAll('table');
+        var foundTable = null;
         for (var i = 0; i < tables.length; i++) {
             var tbl = tables[i];
             var headerRow = tbl.querySelector('tr');
-            if (!headerRow || headerRow.querySelectorAll('th').length < 4) continue;
+            if (!headerRow || (headerRow.querySelectorAll('th').length < 4 && !tbl.querySelector('tr.deck'))) continue;
+            foundTable = tbl;
             formatDeckTable(tbl);
+            ensureStartCard(tbl);
             // Center the full decklist table box itself so the rounded card container aligns at 50%
             tbl.style.transform = '';
             var r = tbl.getBoundingClientRect();
@@ -709,14 +942,32 @@ _CENTER_DECKLIST_JS = r"""
             }
             break;
         }
+        if (!foundTable) {
+            ensureStartCard(null);
+        }
     }
     alignDecklist();
     requestAnimationFrame(alignDecklist);
     setTimeout(alignDecklist, 80);
+    if (!window.__doomBlurCountsBound) {
+        window.__doomBlurCountsBound = true;
+        document.addEventListener('click', function(ev) {
+            if (window.__doomDeckCountsMode !== 'blur') return;
+            var hit = ev.target && ev.target.closest ? ev.target.closest('tr.deck td[align="end"]') : null;
+            if (!hit) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            document.documentElement.toggleAttribute('data-doom-counts-revealed');
+        }, true);
+    }
     if (!window.__henryDecklistResize) {
         window.__henryDecklistResize = true;
         window.addEventListener('resize', alignDecklist);
-        var obs = new MutationObserver(function() {
+        var obs = new MutationObserver(function(mutations) {
+            var card = document.getElementById('doom-start-card');
+            if (card && mutations.every(function(m) { return card.contains(m.target); })) {
+                return;
+            }
             requestAnimationFrame(alignDecklist);
         });
         obs.observe(document.body, { childList: true, subtree: true, characterData: true });
@@ -763,29 +1014,68 @@ _CENTER_DECK_BOTTOM_JS = r"""
 
 
 def _on_overview_did_refresh(overview: Any) -> None:
-    digits = _count_format(_get_config(), "deck")[1]
+    cfg = _get_config()
+    digits = _count_format(cfg, "deck")[1]
+    counts_mode = _deck_counts_display(cfg)
     script = r"""
-(function(digits) {
-    const study = document.getElementById('study');
-    const table = study && study.closest('table');
-    if (!table) return;
-    for (const count of table.querySelectorAll('.new-count, .learn-count, .review-count')) {
-        const raw = count.textContent.trim();
-        if (!/^\d+$/.test(raw)) continue;
-        const value = raw.replace(/^0+(?=\d)/, '');
-        const padded = value.padStart(digits, '0');
-        if (raw !== padded) count.textContent = padded;
-        count.classList.toggle('doom-overview-zero', value === '0');
+(function(digits, countsMode) {
+    window.__doomOverviewCountsMode = countsMode;
+    document.documentElement.setAttribute('data-doom-counts-mode', countsMode);
+    if (countsMode !== 'blur') {
+        document.documentElement.removeAttribute('data-doom-counts-revealed');
     }
-})(DOOM_COUNT_DIGITS);
+    const study = document.getElementById('study');
+    if (study && countsMode === 'start_studying') {
+        study.textContent = 'Start Studying';
+    }
+    const table = study && study.closest('table');
+    if (table) {
+        for (const count of table.querySelectorAll('.new-count, .learn-count, .review-count')) {
+            const raw = count.textContent.trim();
+            if (!/^\d+$/.test(raw)) continue;
+            const value = raw.replace(/^0+(?=\d)/, '');
+            const padded = value.padStart(digits, '0');
+            if (raw !== padded) count.textContent = padded;
+            count.classList.toggle('doom-overview-zero', value === '0');
+        }
+    }
+    if (!window.__doomOverviewBlurBound) {
+        window.__doomOverviewBlurBound = true;
+        document.addEventListener('click', function(ev) {
+            if (window.__doomOverviewCountsMode !== 'blur') return;
+            const hit = ev.target && ev.target.closest
+                ? ev.target.closest('.new-count, .learn-count, .review-count, .bury-count')
+                : null;
+            if (!hit) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            document.documentElement.toggleAttribute('data-doom-counts-revealed');
+        }, true);
+    }
+})(DOOM_COUNT_DIGITS, DOOM_COUNTS_MODE);
 """
-    overview.web.eval(script.replace("DOOM_COUNT_DIGITS", str(digits)))
+    overview.web.eval(
+        script.replace("DOOM_COUNT_DIGITS", str(digits))
+              .replace("DOOM_COUNTS_MODE", json.dumps(counts_mode))
+    )
 
 
 def _on_deck_browser_did_render(deck_browser: Any) -> None:
     cfg = _get_config()
     if hasattr(deck_browser, "web"):
-        deck_browser.web.eval(_CENTER_DECKLIST_JS.replace("DOOM_COUNT_DIGITS", str(_count_format(cfg, "deck")[1])))
+        counts_mode = _deck_counts_display(cfg)
+        due_decks = _top_level_due_decks() if counts_mode == "start_studying" else []
+        total_due = sum(d[2] for d in due_decks)
+        script = (
+            _CENTER_DECKLIST_JS
+            .replace("DOOM_COUNT_DIGITS", str(_count_format(cfg, "deck")[1]))
+            .replace("DOOM_COUNTS_MODE", json.dumps(counts_mode))
+            .replace("DOOM_START_TOTAL", str(total_due))
+            .replace("DOOM_START_DECK_COUNT", str(len(due_decks)))
+            .replace("DOOM_START_HIDE_COUNTS", "true" if cfg.get("begin_session_hide_counts", False) is True else "false")
+            .replace("DOOM_START_CMD", json.dumps(_START_STUDYING_MESSAGE))
+        )
+        deck_browser.web.eval(script)
         _sync_deckbrowser_backing_color()
     if hasattr(deck_browser, "bottom") and hasattr(deck_browser.bottom, "web"):
         deck_browser.bottom.web.eval(_CENTER_DECK_BOTTOM_JS)
@@ -1116,6 +1406,273 @@ def _toggle_oled_ui() -> None:
     global _oled_ui_override
     _oled_ui_override = not _oled_ui_active(_get_config())
     _refresh_oled_ui()
+
+
+def _build_deck_counts_mode_css(mode: str, cfg: dict[str, Any], *, is_overview: bool) -> str:
+    dark_deck = _configured_colors(cfg, "deck_colors", "dark", _DECK_COLOR_DEFAULTS["dark"])
+    light_deck = _configured_colors(cfg, "deck_colors", "light", _DECK_COLOR_DEFAULTS["light"])
+    if mode == "blur":
+        if is_overview:
+            return f"""
+<style id="doom-anki-counts-mode-style">
+:root[data-doom-counts-mode="blur"] table:has(#study) :is(.new-count, .learn-count, .review-count) {{
+    display: inline-block !important;
+    filter: blur(5.5px) !important;
+    cursor: pointer !important;
+    user-select: none !important;
+    -webkit-user-select: none !important;
+    transition: filter 0.18s ease !important;
+    padding: 0 3px !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) table:has(#study) .bury-count,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) .bury-count {{
+    display: none !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):is(.night-mode, [data-doom-oled-ui]) table:has(#study) .new-count,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode table:has(#study) .new-count,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode table:has(#study) .new-count.doom-overview-zero {{
+    color: {dark_deck['new']} !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):is(.night-mode, [data-doom-oled-ui]) table:has(#study) .learn-count,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode table:has(#study) .learn-count,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode table:has(#study) .learn-count.doom-overview-zero {{
+    color: {dark_deck['learn']} !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):is(.night-mode, [data-doom-oled-ui]) table:has(#study) .review-count,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode table:has(#study) .review-count,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode table:has(#study) .review-count.doom-overview-zero {{
+    color: {dark_deck['due']} !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) table:has(#study) .new-count,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) table:has(#study) .new-count.doom-overview-zero {{
+    color: {light_deck['new']} !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) table:has(#study) .learn-count,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) table:has(#study) .learn-count.doom-overview-zero {{
+    color: {light_deck['learn']} !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) table:has(#study) .review-count,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) table:has(#study) .review-count.doom-overview-zero {{
+    color: {light_deck['due']} !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) table:has(#study) :is(.new-count, .learn-count, .review-count):hover {{
+    filter: blur(4.4px) !important;
+}}
+:root[data-doom-counts-mode="blur"][data-doom-counts-revealed] table:has(#study) :is(.new-count, .learn-count, .review-count, .bury-count) {{
+    filter: none !important;
+    cursor: pointer !important;
+}}
+</style>
+"""
+        return f"""
+<style id="doom-anki-counts-mode-style">
+:root[data-doom-counts-mode="blur"] tr.deck td[align="end"] {{
+    cursor: pointer !important;
+    user-select: none !important;
+    -webkit-user-select: none !important;
+}}
+:root[data-doom-counts-mode="blur"] tr.deck td[align="end"] > span:not(.bury-count) {{
+    display: inline-block !important;
+    filter: blur(5.5px) !important;
+    transition: filter 0.18s ease !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) tr.deck td[align="end"] .bury-count,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) .bury-count {{
+    display: none !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):is(.night-mode, [data-doom-oled-ui]) tr.deck > td.decktd + td[align="end"],
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):is(.night-mode, [data-doom-oled-ui]) tr.deck > td.decktd + td[align="end"] *,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode tr.deck > td.decktd + td[align="end"],
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode tr.deck > td.decktd + td[align="end"] *,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode tr.deck > td.decktd + td[align="end"] .zero-count {{
+    color: {dark_deck['new']} !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):is(.night-mode, [data-doom-oled-ui]) tr.deck > td.decktd + td[align="end"] + td[align="end"],
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):is(.night-mode, [data-doom-oled-ui]) tr.deck > td.decktd + td[align="end"] + td[align="end"] *,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode tr.deck > td.decktd + td[align="end"] + td[align="end"],
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode tr.deck > td.decktd + td[align="end"] + td[align="end"] *,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode tr.deck > td.decktd + td[align="end"] + td[align="end"] .zero-count {{
+    color: {dark_deck['learn']} !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):is(.night-mode, [data-doom-oled-ui]) tr.deck > td.decktd + td[align="end"] + td[align="end"] + td[align="end"],
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):is(.night-mode, [data-doom-oled-ui]) tr.deck > td.decktd + td[align="end"] + td[align="end"] + td[align="end"] *,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode tr.deck > td.decktd + td[align="end"] + td[align="end"] + td[align="end"],
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode tr.deck > td.decktd + td[align="end"] + td[align="end"] + td[align="end"] *,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) body.nightMode tr.deck > td.decktd + td[align="end"] + td[align="end"] + td[align="end"] .zero-count {{
+    color: {dark_deck['due']} !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) tr.deck > td.decktd + td[align="end"],
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) tr.deck > td.decktd + td[align="end"] *,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) tr.deck > td.decktd + td[align="end"] .zero-count {{
+    color: {light_deck['new']} !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) tr.deck > td.decktd + td[align="end"] + td[align="end"],
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) tr.deck > td.decktd + td[align="end"] + td[align="end"] *,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) tr.deck > td.decktd + td[align="end"] + td[align="end"] .zero-count {{
+    color: {light_deck['learn']} !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) tr.deck > td.decktd + td[align="end"] + td[align="end"] + td[align="end"],
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) tr.deck > td.decktd + td[align="end"] + td[align="end"] + td[align="end"] *,
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]):not(.night-mode):not([data-doom-oled-ui]) body:not(.nightMode) tr.deck > td.decktd + td[align="end"] + td[align="end"] + td[align="end"] .zero-count {{
+    color: {light_deck['due']} !important;
+}}
+:root[data-doom-counts-mode="blur"]:not([data-doom-counts-revealed]) tr.deck td[align="end"]:hover > span:not(.bury-count) {{
+    filter: blur(4.4px) !important;
+}}
+:root[data-doom-counts-mode="blur"][data-doom-counts-revealed] tr.deck td[align="end"] > span {{
+    filter: none !important;
+}}
+</style>
+"""
+
+    if mode == "start_studying":
+        dark_colors = _ui_theme_colors(cfg, oled=False) if _default_theme_mode() == "dark" else _configured_colors(cfg, "theme_colors", "dark", _THEME_DEFAULTS["dark"])
+        light_colors = _configured_colors(cfg, "theme_colors", "light", _THEME_DEFAULTS["light"])
+        dark_accent = dark_colors["accent"]
+        dark_chrome = dark_colors["chrome"]
+        dark_text = dark_colors["text"]
+        dark_muted = dark_colors["muted"]
+        dark_controls = dark_colors["controls"]
+        light_accent = light_colors["accent"]
+        light_chrome = light_colors["chrome"]
+        light_text = light_colors["text"]
+        light_muted = light_colors["muted"]
+        light_controls = light_colors["controls"]
+
+        if is_overview:
+            return f"""
+<style id="doom-anki-counts-mode-style">
+:root[data-doom-counts-mode="start_studying"] table:has(#study) td:has(.new-count, .learn-count, .review-count),
+:root[data-doom-counts-mode="start_studying"] table:has(#study) tr:has(.new-count, .learn-count, .review-count) > td:first-child,
+:root[data-doom-counts-mode="start_studying"] table:has(#study) td:has(> table .new-count, > table .learn-count, > table .review-count) {{
+    display: none !important;
+}}
+:root[data-doom-counts-mode="start_studying"] table:has(#study) {{
+    margin: 22px auto 12px auto !important;
+}}
+:root[data-doom-counts-mode="start_studying"] #study {{
+    min-width: 180px !important;
+    padding: 8px 22px !important;
+    font-size: 14px !important;
+    font-weight: 600 !important;
+    cursor: pointer !important;
+}}
+:root[data-doom-counts-mode="start_studying"] body.nightMode #study:hover,
+:root[data-doom-counts-mode="start_studying"][data-doom-oled-ui] body #study:hover {{
+    border-color: {dark_accent} !important;
+}}
+:root[data-doom-counts-mode="start_studying"] body:not(.nightMode) #study:hover {{
+    border-color: {light_accent} !important;
+}}
+</style>
+"""
+
+        return f"""
+<style id="doom-anki-counts-mode-style">
+:root[data-doom-counts-mode="start_studying"] th.count,
+:root[data-doom-counts-mode="start_studying"] tr.deck td[align="end"],
+:root[data-doom-counts-mode="start_studying"] #studiedToday {{
+    display: none !important;
+}}
+:root[data-doom-counts-mode="start_studying"]:not([data-doom-decks-open]) table:has(tr.deck) {{
+    display: none !important;
+}}
+:root[data-doom-counts-mode="start_studying"][data-doom-decks-open] table:has(tr.deck) {{
+    margin-top: 16px !important;
+}}
+#doom-start-card {{
+    width: min(420px, calc(100vw - 48px));
+    margin: 30px auto 0 auto;
+    padding: 0;
+    text-align: center;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+}}
+/* Keep the DOOM banner well clear of the session button. */
+:root[data-doom-counts-mode="start_studying"] #fork-tweaks-dashboard-banner {{
+    margin-top: 44px !important;
+}}
+/* Same look as the top toolbar pill (Decks, Add, Browse, Stats, Sync).
+   Shape, shadow and bold 15px text come from Anki's toolbar.css. The chrome background,
+   no border and the controls hover with 6px corners come from Doom Anki's toolbar rules.
+   The button is the pill and .doom-start-inner is the toolbar item inside it. */
+#doom-start-btn {{
+    -webkit-appearance: none !important;
+    appearance: none !important;
+    min-width: 230px;
+    padding: 3px 6px !important;
+    border: none !important;
+    border-radius: var(--border-radius-medium, 12px) !important;
+    font-size: var(--font-size, 15px) !important;
+    font-weight: bold !important;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer !important;
+    box-shadow: 0px 2px 1px -1px rgba(20,20,20,.2), 0px 1px 1px 0px rgba(20,20,20,.14), 0px 1px 3px 0px rgba(20,20,20,.12) !important;
+    transition: box-shadow var(--transition, 180ms) ease-in-out !important;
+}}
+#doom-start-btn:hover {{
+    box-shadow: 0px 3px 1px -2px rgba(20,20,20,.2), 0px 2px 2px 0px rgba(20,20,20,.14), 0px 1px 5px 0px rgba(20,20,20,.12) !important;
+}}
+body.nightMode #doom-start-btn {{ background: {dark_chrome} !important; color: {dark_text} !important; }}
+body:not(.nightMode) #doom-start-btn {{ background: {light_chrome} !important; color: {light_text} !important; }}
+:root[data-doom-oled-ui] body #doom-start-btn {{ background: #000000 !important; color: var(--fg) !important; }}
+#doom-start-btn .doom-start-inner {{
+    display: block;
+    padding: 6px 18px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+}}
+#doom-start-btn:hover .doom-start-inner,
+#doom-start-btn:focus-visible .doom-start-inner {{ border-color: var(--border-subtle); }}
+body.nightMode #doom-start-btn:hover .doom-start-inner,
+body.nightMode #doom-start-btn:focus-visible .doom-start-inner {{ background-color: {dark_controls}; }}
+body:not(.nightMode) #doom-start-btn:hover .doom-start-inner,
+body:not(.nightMode) #doom-start-btn:focus-visible .doom-start-inner {{ background-color: {light_controls}; }}
+:root[data-doom-oled-ui] body #doom-start-btn:hover .doom-start-inner {{ background: var(--button-hover-bg) !important; }}
+#doom-start-btn:active .doom-start-inner {{ background: var(--canvas-inset) !important; }}
+#doom-start-btn:focus {{ outline: 0; }}
+#doom-start-card[data-caught-up="1"] #doom-start-btn {{
+    display: none !important;
+}}
+#doom-start-card .doom-start-done {{
+    font-size: 12px;
+    letter-spacing: 0.02em;
+}}
+#doom-start-card[data-caught-up="1"] .doom-start-done {{
+    font-size: 14px;
+    font-weight: 600;
+    padding: 8px 0 2px 0;
+}}
+body.nightMode #doom-start-card .doom-start-done {{ color: {dark_muted}; }}
+body:not(.nightMode) #doom-start-card .doom-start-done {{ color: {light_muted}; }}
+#doom-toggle-decks-btn {{
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 3px 10px !important;
+    border-radius: 6px !important;
+    font-size: 12px !important;
+    font-weight: 500 !important;
+    cursor: pointer !important;
+    transition: background-color 0.14s ease, color 0.14s ease !important;
+}}
+body.nightMode #doom-toggle-decks-btn {{ color: {dark_muted} !important; }}
+body:not(.nightMode) #doom-toggle-decks-btn {{ color: {light_muted} !important; }}
+body.nightMode #doom-toggle-decks-btn:hover {{
+    color: {dark_text} !important;
+    background: {dark_controls} !important;
+}}
+body:not(.nightMode) #doom-toggle-decks-btn:hover {{
+    color: {light_text} !important;
+    background: {light_controls} !important;
+}}
+</style>
+"""
+
+    return ""
 
 
 def _build_deckbrowser_css(mono_font: str, monospace: bool, themed: bool, ui_font: str | None = None) -> str:
@@ -1686,6 +2243,12 @@ def _on_webview_will_set_content(web_content: Any, context: Any) -> None:
         web_content.head += _theme_css(css, cfg) if themed else css
         if themed:
             web_content.head += _deck_colors_css(cfg)
+        counts_mode = _deck_counts_display(cfg)
+        if counts_mode != "show":
+            web_content.head += (
+                f"<script>document.documentElement.setAttribute('data-doom-counts-mode', {json.dumps(counts_mode)});</script>"
+            )
+            web_content.head += _build_deck_counts_mode_css(counts_mode, cfg, is_overview=False)
     elif ctx_name == "Overview":
         if _count_format(cfg, "deck")[0]:
             web_content.head += f"""
@@ -1700,6 +2263,12 @@ body table:has(#study) :is(.new-count, .learn-count, .review-count, .bury-count)
             "<style>body .doom-overview-zero:is(.new-count,.learn-count,.review-count) "
             "{color: var(--fg-disabled, #808080) !important;}</style>"
         )
+        counts_mode = _deck_counts_display(cfg)
+        if counts_mode != "show":
+            web_content.head += (
+                f"<script>document.documentElement.setAttribute('data-doom-counts-mode', {json.dumps(counts_mode)});</script>"
+            )
+            web_content.head += _build_deck_counts_mode_css(counts_mode, cfg, is_overview=True)
     elif cfg.get("monokai_pro_theme", True) and (ctx_name == "ReviewerBottomBar" or "reviewer-bottom.css" in css_joined):
         web_content.head += _theme_css(_BOTTOMBAR_MONOKAI_CSS, cfg)
         web_content.head += _review_rating_css(cfg)
@@ -2711,6 +3280,8 @@ def _init() -> None:
     gui_hooks.reviewer_did_answer_card.append(_on_reviewer_did_answer_card_sync)
     gui_hooks.webview_will_set_content.append(_on_webview_will_set_content)
     gui_hooks.webview_did_receive_js_message.append(_on_review_background_message)
+    gui_hooks.webview_did_receive_js_message.append(_on_start_studying_message)
+    gui_hooks.state_did_change.append(_on_auto_session_state_change)
     if hasattr(gui_hooks, "webview_did_inject_style_into_page"):
         gui_hooks.webview_did_inject_style_into_page.append(_sync_toolbar_bg_to_congrats)
         gui_hooks.webview_did_inject_style_into_page.append(_sync_oled_webview)
