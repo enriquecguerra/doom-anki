@@ -46,7 +46,7 @@ from .start_shortcut import update_start_shortcut, validate_app_name
 from . import (
     _BAR_NAMES, _DECK_COLOR_DEFAULTS, _DECK_COUNTS_DISPLAY_MODES, _RATING_BORDER_ALPHA, _RATING_DEFAULTS, _RATING_FILL_ALPHA,
     _SYNC_DEFAULTS, _THEME_DEFAULTS, _WALLPAPER_LAYOUT_DEFAULTS, _WINDOW_ANCHORS,
-    _configured_colors, _count_format, _deck_counts_display, _fit_wallpaper_window, _startup_window_mode, _ui_mono, _ui_sans,
+    _compact_mode, _compact_rules, _configured_colors, _count_format, _deck_counts_display, _fit_wallpaper_window, _startup_window_mode, _ui_mono, _ui_sans,
     _view_bar_defaults, _window_rect,
 )
 
@@ -56,6 +56,13 @@ def _compact_combo() -> QComboBox:
     combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     combo.setMinimumContentsLength(9)
     return combo
+
+
+class _RowCombo(QComboBox):
+    """Leave the wheel to the list, so scrolling it never changes a row."""
+
+    def wheelEvent(self, event: Any) -> None:
+        event.ignore()
 
 
 def _scrollable(page: QWidget) -> QScrollArea:
@@ -508,6 +515,7 @@ class DoomAnkiDialog(QDialog):
         self.chk_hover_counts = QCheckBox("Show reviewer counts and answer intervals on button hover")
         layout.addWidget(self.chk_hover_bars)
         layout.addWidget(self.chk_hover_counts)
+        layout.addWidget(self._compact_cards_group())
         layout.addStretch(1)
         return page
 
@@ -523,6 +531,8 @@ class DoomAnkiDialog(QDialog):
             ("fullscreen_shortcuts", "Fullscreen", "Switch window mode and restore the reviewer bar defaults.", "Alt+Enter"),
             ("reset_window_size_shortcut", "Window layout", "Apply the size and position from the Window tab.", "Alt+0"),
             ("wallpaper_fit_shortcut", "Wallpaper layout", "Apply the percentage-based wallpaper layout from the Window tab.", "Alt+9"),
+            ("oled_shortcut", "OLED black", "Turn OLED black on or off for the UI and cards. The choice is saved.", "Shift+O"),
+            ("compact_shortcut", "Compact cards", "Turn Compact cards on or off. The choice is saved.", "Shift+P"),
         )
         for name, title, description, default in shortcuts:
             box = QGroupBox(title)
@@ -709,14 +719,56 @@ class DoomAnkiDialog(QDialog):
         layout.addStretch(1)
         return page
 
+    def _compact_cards_group(self) -> QGroupBox:
+        group = QGroupBox("Compact cards")
+        form = _spaced_form(group)
+        form.setContentsMargins(12, 16, 12, 12)
+        form.addRow(_help(
+            "Compact folds the first content after the cloze or answer line, such as Extra, behind a button."
+        ))
+        self.compact_mode = _compact_combo()
+        self.compact_mode.addItem("Off, each note type decides (default)", "template")
+        self.compact_mode.addItem("On for all note types", "compact")
+        self.compact_mode.addItem("Always show the first extra field", "show")
+        form.addRow("All cards", self.compact_mode)
+
+        self.compact_rules: dict[str, QComboBox] = {}
+        rows = QWidget()
+        grid = QGridLayout(rows)
+        grid.setColumnStretch(0, 1)
+        col = getattr(mw, "col", None)
+        note_types = sorted(col.models.all_names_and_ids(), key=lambda n: n.name.casefold()) if col else []
+        for row, note_type in enumerate(note_types):
+            label = _help(note_type.name)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            choice = _RowCombo()
+            choice.setAccessibleName(f"Compact cards for {note_type.name}")
+            for text, value in (("Same as all cards", None), ("Compact", "compact"),
+                                ("Show", "show"), ("Leave alone", "template")):
+                choice.addItem(text, value)
+            grid.addWidget(label, row, 0)
+            grid.addWidget(choice, row, 1)
+            self.compact_rules[str(note_type.id)] = choice
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(rows)
+        scroll.setMinimumHeight(min(260, rows.sizeHint().height() + 8))
+        form.addRow(QLabel("Exceptions by note type"))
+        form.addRow(scroll)
+        form.addRow(_help(
+            "An exception always wins over the setting for all cards and over the shortcut. "
+            "Leave alone keeps the note type exactly as its template shows it."
+        ))
+        return group
+
     def _theme_colors_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         self.chk_theme = QCheckBox("Use the Doom Anki theme")
         layout.addWidget(self.chk_theme)
-        self.chk_oled_ui = QCheckBox("Use OLED black for the UI by default")
+        self.chk_oled_ui = QCheckBox("Use OLED black for the UI and cards")
         layout.addWidget(self.chk_oled_ui)
-        layout.addWidget(_help("Shift+O toggles the UI on the deck screens. During review, the UI also follows supported card templates when they switch to OLED black."))
+        layout.addWidget(_help("The OLED black shortcut in the Shortcuts tab also changes this setting."))
         layout.addWidget(_help(
             "The reviewer background depends on the note’s card style. "
             "This preview uses the deck background as an example."
@@ -818,6 +870,21 @@ class DoomAnkiDialog(QDialog):
     def _settings_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
+        personal = QGroupBox("Personal setup")
+        personal_layout = QVBoxLayout(personal)
+        personal_layout.setContentsMargins(12, 16, 12, 12)
+        personal_layout.setSpacing(10)
+        self.chk_personal = QCheckBox("Use Henry’s personal setup")
+        # clicked, unlike toggled, ignores changes made while loading settings.
+        self.chk_personal.clicked.connect(self._set_personal_setup)
+        personal_layout.addWidget(self.chk_personal)
+        personal_layout.addWidget(_help(
+            "Applies the Doom Anki author’s own settings right away, including OLED black, Compact cards, "
+            "Begin Session, and hidden reviewer bars. You can still change any setting afterwards. "
+            "Turn it off to get your previous settings back."
+        ))
+        layout.addWidget(personal)
+
         backup = QGroupBox("Settings backup")
         backup_layout = QVBoxLayout(backup)
         backup_layout.setContentsMargins(12, 16, 12, 12)
@@ -853,6 +920,20 @@ class DoomAnkiDialog(QDialog):
     @staticmethod
     def _shipped_settings() -> dict[str, Any]:
         return json.loads(Path(__file__).with_name("config.json").read_text(encoding="utf-8"))
+
+    def _set_personal_setup(self, enabled: bool) -> None:
+        current = {key: value for key, value in self._get_config().items() if key != "_before_personal_setup"}
+        if enabled:
+            preset = json.loads(Path(__file__).with_name("personal_setup.json").read_text(encoding="utf-8"))
+            cfg = self._shipped_settings() | preset | {"personal_setup": True, "_before_personal_setup": current}
+        else:
+            saved = self._get_config().get("_before_personal_setup")
+            cfg = self._shipped_settings() | (saved if isinstance(saved, dict) else {}) | {"personal_setup": False}
+        self._stage_settings(cfg)
+        self._save()
+        # Show what was really saved, in case saving was refused.
+        self._draft_base = None
+        self._load()
 
     def _stage_settings(self, cfg: dict[str, Any]) -> None:
         self._load(cfg)
@@ -1031,7 +1112,8 @@ class DoomAnkiDialog(QDialog):
                 checkbox.setChecked(shown)
         shortcut_defaults = {"undo_shortcut": "Z", "toggle_bars_shortcut": "Alt+B",
                              "fullscreen_shortcuts": ["Alt+Return", "Alt+Enter"], "reset_window_size_shortcut": "Alt+0",
-                             "wallpaper_fit_shortcut": "Alt+9"}
+                             "wallpaper_fit_shortcut": "Alt+9", "oled_shortcut": "Shift+O",
+                             "compact_shortcut": "Shift+P"}
         for key, field in self.shortcut_fields.items():
             value = cfg.get(key, shortcut_defaults[key])
             if isinstance(value, list):
@@ -1039,8 +1121,13 @@ class DoomAnkiDialog(QDialog):
             field.setKeySequence(QKeySequence.fromString(value, QKeySequence.SequenceFormat.PortableText))
         self.chk_hover_bars.setChecked(bool(cfg.get("hover_reveal_bars_in_fullscreen", True)))
         self.chk_hover_counts.setChecked(bool(cfg.get("hover_only_counts_and_intervals", True)))
+        self.chk_personal.setChecked(cfg.get("personal_setup") is True)
         self.chk_theme.setChecked(bool(cfg.get("monokai_pro_theme", True)))
         self.chk_oled_ui.setChecked(bool(cfg.get("oled_ui_default", False)))
+        self.compact_mode.setCurrentIndex(max(0, self.compact_mode.findData(_compact_mode(cfg))))
+        rules = _compact_rules(cfg)
+        for note_type_id, choice in self.compact_rules.items():
+            choice.setCurrentIndex(max(0, choice.findData(rules.get(note_type_id))))
         self.chk_pill.setChecked(bool(cfg.get("answer_confirmation_pill", True)))
         self.chk_smart_sync.setChecked(bool(cfg.get("smart_sync_indicator", True)))
         legacy_title = str(cfg.get("window_title", "Anki"))
@@ -1112,6 +1199,12 @@ class DoomAnkiDialog(QDialog):
         cfg["hover_only_counts_and_intervals"] = self.chk_hover_counts.isChecked()
         cfg["monokai_pro_theme"] = self.chk_theme.isChecked()
         cfg["oled_ui_default"] = self.chk_oled_ui.isChecked()
+        cfg.pop("compact_card_default", None)
+        cfg["compact_card_mode"] = self.compact_mode.currentData()
+        # Keep rules for note types that belong to another profile.
+        rules = {key: rule for key, rule in _compact_rules(cfg).items() if key not in self.compact_rules}
+        rules.update((key, choice.currentData()) for key, choice in self.compact_rules.items() if choice.currentData())
+        cfg["compact_note_type_rules"] = rules
         cfg["ui_font_sans"] = _ui_sans({"ui_font_sans": self.ui_font_field.currentFont().family()})
         cfg["ui_font_scope"] = self.ui_font_scope.currentData()
         cfg["ui_font_mono"] = _ui_mono({"ui_font_mono": self.mono_font_field.currentFont().family()})

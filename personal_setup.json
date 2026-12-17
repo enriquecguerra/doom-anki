@@ -1,0 +1,51 @@
+{
+    "oled_ui_default": true,
+    "ui_font_scope": "theme",
+    "undo_shortcut": "Z",
+    "keep_bars_on_fullscreen_deck_screens": true,
+    "hide_bars_in_review": true,
+    "hide_menubar_in_review": true,
+    "view_bar_layouts": {
+        "deck_windowed": "custom",
+        "review_windowed": "custom",
+        "deck_fullscreen": "custom",
+        "review_fullscreen": "custom"
+    },
+    "hover_reveal_bars_in_fullscreen": false,
+    "window_title": "",
+    "app_name_mode": "doom",
+    "center_window_on_startup": true,
+    "startup_window_layout": "alt0",
+    "startup_deck_folding": "collapse",
+    "deck_counts_monospace": false,
+    "deck_counts_display": "start_studying",
+    "begin_session_hide_counts": true,
+    "review_count_digits": 2,
+    "view_bar_controls": {
+        "deck_windowed": {
+            "menu": false,
+            "toolbar": true,
+            "bottom": true
+        },
+        "review_windowed": {
+            "menu": false,
+            "toolbar": false,
+            "bottom": false
+        },
+        "deck_fullscreen": {
+            "menu": false,
+            "toolbar": true,
+            "bottom": true
+        },
+        "review_fullscreen": {
+            "menu": false,
+            "toolbar": false,
+            "bottom": false
+        }
+    },
+    "window_icon": "doom",
+    "compact_card_mode": "compact",
+    "compact_note_type_rules": {
+        "1732547933550": "template"
+    }
+}

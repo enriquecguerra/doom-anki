@@ -1,6 +1,9 @@
 {
+    "personal_setup": false,
     "monokai_pro_theme": true,
     "oled_ui_default": false,
+    "compact_card_mode": "template",
+    "compact_note_type_rules": {},
     "center_toolbar_on_browse": true,
     "equal_width_toolbar_items": true,
     "center_counts_on_learn": true,
@@ -30,6 +33,8 @@
     "use_amgi_icon": true,
     "reset_window_size_shortcut": "Alt+0",
     "wallpaper_fit_shortcut": "Alt+9",
+    "oled_shortcut": "Shift+O",
+    "compact_shortcut": "Shift+P",
     "wallpaper_width_percent": 90,
     "wallpaper_height_percent": 88,
     "wallpaper_x_percent": 0,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import html
 import json
 import pathlib
 import re
@@ -108,6 +109,8 @@ def _register_bundled_fonts() -> None:
 
 
 _BAR_NAMES = ("menu", "toolbar", "bottom")
+# template: leave the card as its note type shows it. compact: fold the first extra field. show: keep it open.
+_COMPACT_MODES = ("template", "compact", "show")
 _WINDOW_ANCHORS = {
     "top-left": (0, 0), "top": (1, 0), "top-right": (2, 0),
     "left": (0, 1), "center": (1, 1), "right": (2, 1),
@@ -151,8 +154,28 @@ def _configured_colors(cfg: dict[str, Any], key: str, mode: str, defaults: dict[
 
 
 def _oled_ui_active(cfg: dict[str, Any]) -> bool:
-    requested = cfg.get("oled_ui_default", False) if _oled_ui_override is None else _oled_ui_override
-    return bool(requested or (getattr(mw, "state", "") == "review" and _review_uses_oled))
+    # An explicit choice wins over a card template that draws its own OLED background.
+    if _oled_ui_override is not None:
+        return _oled_ui_override
+    return bool(cfg.get("oled_ui_default", False)
+                or (getattr(mw, "state", "") == "review" and _review_uses_oled))
+
+
+def _compact_mode(cfg: dict[str, Any]) -> str:
+    mode = cfg.get("compact_card_mode")
+    return mode if mode in _COMPACT_MODES else "template"
+
+
+def _compact_rules(cfg: dict[str, Any]) -> dict[str, str]:
+    """Per note type exceptions, keyed by note type ID."""
+    rules = cfg.get("compact_note_type_rules")
+    if not isinstance(rules, dict):
+        return {}
+    return {str(key): rule for key, rule in rules.items() if rule in _COMPACT_MODES}
+
+
+def _card_compact_rule(cfg: dict[str, Any], card: Any) -> str | None:
+    return _compact_rules(cfg).get(str(card.note().mid)) if card is not None else None
 
 
 def _default_theme_mode() -> str:
@@ -578,29 +601,15 @@ _WATCH_REVIEW_BACKGROUND_JS = r"""
         if (frame === null) frame = requestAnimationFrame(report);
     }
 
-    function onOledShortcut(event) {
-        if (event.defaultPrevented || event.isComposing || !event.shiftKey || event.altKey ||
-                event.ctrlKey || event.metaKey || event.key.toLowerCase() !== 'o' ||
-                document.querySelector('.note-oled-toggle') || typeof pycmd !== 'function') return;
-        var target = event.composedPath()[0];
-        if (target instanceof HTMLElement &&
-                (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))) return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat) pycmd(BACKGROUND_MESSAGE + 'toggle-oled-ui');
-    }
-
     var observer = new MutationObserver(schedule);
     observer.observe(document.documentElement, {
         subtree: true, attributes: true, childList: true, characterData: true
     });
     document.addEventListener('transitionend', schedule);
-    document.addEventListener('keydown', onOledShortcut);
 
     window.__doomStopWatchingReviewBackground = function() {
         observer.disconnect();
         document.removeEventListener('transitionend', schedule);
-        document.removeEventListener('keydown', onOledShortcut);
         if (frame !== null) cancelAnimationFrame(frame);
         window.__doomStopWatchingReviewBackground = null;
     };
@@ -681,9 +690,6 @@ def _on_review_background_message(
     ):
         request, separator, update = message.removeprefix(_REVIEW_BACKGROUND_MESSAGE).partition(":")
         if separator and request == _review_bg_request:
-            if update == "toggle-oled-ui":
-                _toggle_oled_ui()
-                return True, None
             color = update.removeprefix("oled:")
             rgb = _parse_background_color(color)
             oled = update.startswith("oled:") and rgb == (0, 0, 0)
@@ -744,11 +750,13 @@ def _on_reviewer_did_show_question(card: Any) -> None:
     if mw and hasattr(mw, "reviewer") and hasattr(mw.reviewer, "bottom"):
         mono = _ui_mono(cfg)
         mw.reviewer.bottom.web.eval(_build_center_counts_js(mono, *_count_format(cfg, "review"), _wide_ui_font(cfg)))
+    _apply_reviewer_card_appearance(is_answer=False)
     _sync_toolbar_bg_to_card()
     QTimer.singleShot(50, _sync_toolbar_bg_to_card)
 
 
 def _on_reviewer_did_show_answer(card: Any) -> None:
+    _apply_reviewer_card_appearance(is_answer=True)
     _sync_toolbar_bg_to_card()
 
 
@@ -773,6 +781,26 @@ _CENTER_DECKLIST_JS = r"""
 
     function padCount(el) {
         var raw = (el.textContent || '').trim();
+        var blurred = window.__doomDeckCountsMode === 'blur'
+            && !document.documentElement.hasAttribute('data-doom-counts-revealed');
+        var placeholder = '\u200B' + '0'.repeat(Math.max(1, window.__doomDeckDigits || 4));
+        if (raw === '\u2026' || raw === '...') {
+            if (blurred) {
+                el.setAttribute('data-doom-loading', '1');
+                if (el.textContent !== placeholder) el.textContent = placeholder;
+            }
+            return;
+        }
+        if (el.getAttribute('data-doom-loading') === '1') {
+            if (el.textContent === placeholder) {
+                if (!blurred) {
+                    el.removeAttribute('data-doom-loading');
+                    el.textContent = '\u2026';
+                }
+                return;
+            }
+            el.removeAttribute('data-doom-loading');
+        }
         if (!/^\d+$/.test(raw)) return;
         var count = raw.replace(/^0+(?=\d)/, '');
         var next = count.length > 4 ? '>9999' : count.padStart(window.__doomDeckDigits, '0');
@@ -958,6 +986,7 @@ _CENTER_DECKLIST_JS = r"""
             ev.preventDefault();
             ev.stopPropagation();
             document.documentElement.toggleAttribute('data-doom-counts-revealed');
+            requestAnimationFrame(alignDecklist);
         }, true);
     }
     if (!window.__henryDecklistResize) {
@@ -1312,6 +1341,19 @@ DARK_WEB_TOKENS
     --canvas: var(--button-bg);
     color: var(--fg);
 }
+/* Deck screen bottom buttons share the toolbar pill and Begin Session look. */
+:root[data-doom-oled-ui][data-doom-deck-bottom] body button {
+    background: #000000 !important;
+    border-color: transparent !important;
+    border-radius: var(--border-radius-medium, 12px) !important;
+    font-weight: bold !important;
+    box-shadow: 0px 2px 1px -1px rgba(20,20,20,.2), 0px 1px 1px 0px rgba(20,20,20,.14), 0px 1px 3px 0px rgba(20,20,20,.12) !important;
+}
+:root[data-doom-oled-ui][data-doom-deck-bottom] body button:hover,
+:root[data-doom-oled-ui][data-doom-deck-bottom] body button:focus-visible {
+    background: var(--button-hover-bg) !important;
+    border-color: var(--border-subtle) !important;
+}
 """.replace("DARK_WEB_TOKENS", _MONOKAI_PRO_WEB_DARK_TOKENS.strip())
 
 
@@ -1402,10 +1444,373 @@ def _refresh_oled_ui() -> None:
         _sync_toolbar_bg_to_congrats(getattr(mw, "web", None))
 
 
+_CARD_APPEARANCE_CSS = """
+<style id="doom-anki-card-appearance">
+/* OLED black card background for any note type */
+html.doom-card-oled.doom-card-oled,
+html.doom-card-oled.doom-card-oled body,
+html.doom-card-oled.doom-card-oled body.card,
+html.doom-card-oled.doom-card-oled .card {
+    background-color: #000000 !important;
+    background-image: none !important;
+    --rem-base: #000000;
+}
+html.doom-card-oled.doom-card-oled #qa,
+html.doom-card-oled.doom-card-oled .remnesis-card .remnesis-extra {
+    background-color: transparent !important;
+}
+/* Added only when the template would leave dark text on black. */
+html.doom-card-oled.doom-card-oled-text body,
+html.doom-card-oled.doom-card-oled-text .card {
+    color: #FCFCFA !important;
+}
+/* Compact cards. The plain button keeps Anki's own button style. */
+[data-doom-compact-hidden="1"] {
+    display: none !important;
+}
+button.doom-compact-toggle {
+    display: block;
+    width: fit-content;
+    margin: 12px auto 6px;
+}
+/* AnKing note types: Extra sits in the resource button row and opens like the others. */
+html.doom-anking-compact :is(#anking-extra-oled, #anking-extra-normal, #anking-extra-panel) {
+    display: inline;
+}
+html.doom-anking-compact #anking-extra-button[aria-expanded="true"] {
+    display: block;
+    width: 50%;
+    margin: 10px auto 0;
+    font-weight: bold;
+    background: #ababab;
+    color: black !important;
+}
+</style>
+"""
+
+_CARD_APPEARANCE_JS = r"""
+(function(oled, night, mode, isAnswer) {
+    var root = document.documentElement;
+
+    function hasVisibleContent(el) {
+        if (!el) return false;
+        if ((el.textContent || '').trim().length > 0) return true;
+        return Boolean(el.querySelector && el.querySelector('img, video, audio, svg, table, iframe, canvas, mjx-container'));
+    }
+
+    function isBoilerplate(el) {
+        if (!el || el.nodeType !== 1) return true;
+        if (/^(SCRIPT|STYLE|LINK|BR|HR)$/.test(el.tagName)) return true;
+        if (el.hidden || el.getAttribute('aria-hidden') === 'true') return true;
+        if (el.matches('.timer, #tags-container, .ankihub-view-note, #popup-container, .banner-ome, #one-by-one, [id="1by1-btns"], #pic, .hintBtn, [data-doom-compact-toggle], .note-oled-toggle, .note-appearance-options, .note-appearance-dismiss')) {
+            return true;
+        }
+        // Logo links, such as the AnKing badge, are decoration.
+        if (el.tagName === 'A' && !el.textContent.trim()) return true;
+        if (window.getComputedStyle(el).display === 'none') return true;
+        return !hasVisibleContent(el);
+    }
+
+    function applyOled() {
+        root.classList.toggle('doom-card-oled', oled);
+        root.classList.remove('anking-oled', 'remnesis-oled', 'doom-card-oled-text');
+        // Templates keep their readable dark colors behind Anki's night mode classes.
+        var force = oled && !night;
+        if (force || (root.hasAttribute('data-doom-forced-night') && !night)) {
+            root.classList.toggle('night-mode', force);
+            document.body.classList.toggle('nightMode', force);
+            document.body.classList.toggle('night_mode', force);
+        }
+        root.toggleAttribute('data-doom-forced-night', force);
+        var style = document.getElementById('doom-anki-card-appearance');
+        if (style && style.parentNode.lastElementChild !== style) style.parentNode.appendChild(style);
+        if (oled) {
+            var rgb = (getComputedStyle(document.body).color.match(/[\d.]+/g) || []).map(Number);
+            if (rgb.length >= 3 && 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2] < 110) {
+                root.classList.add('doom-card-oled-text');
+            }
+        }
+    }
+
+    function cleanupCompact(qa) {
+        qa.querySelectorAll('[data-doom-compact-toggle]').forEach(function(btn) { btn.remove(); });
+        qa.querySelectorAll('[data-doom-compact-hidden]').forEach(function(el) {
+            el.removeAttribute('data-doom-compact-hidden');
+        });
+        qa.querySelectorAll('[data-doom-compact-wrap]').forEach(function(wrap) {
+            wrap.replaceWith.apply(wrap, Array.from(wrap.childNodes));
+        });
+        qa.querySelectorAll('[data-doom-compact-hint]').forEach(function(hint) {
+            var opened = hint.getAttribute('data-doom-compact-hint') === 'opened';
+            hint.removeAttribute('data-doom-compact-hint');
+            if (hintIsOpen(hint) === opened) hint.querySelector('button').click();
+        });
+    }
+
+    function hintIsOpen(hint) {
+        var panel = hint.querySelector('div');
+        return !panel.hidden && window.getComputedStyle(panel).display !== 'none';
+    }
+
+    function ankingIcon(qa) {
+        var existing = qa.querySelector('.button-general img[src*="AnKingIcon"]');
+        var sources = ['_AnKingIconSmall.png', existing ? existing.getAttribute('src') : '_AnKingIcon.png'];
+        var icon = document.createElement('img');
+        icon.alt = '';
+        icon.style.height = '12px';
+        icon.onerror = function() {
+            if (sources.length) icon.src = sources.shift();
+            else icon.remove();
+        };
+        icon.src = sources.shift();
+        return icon;
+    }
+
+    function insertCompactToggle(target, label, anking) {
+        var hidden = [target];
+        // AnKing puts a line break after Extra that would push its button away from the others.
+        var next = target.nextElementSibling;
+        if (anking && next && next.tagName === 'BR') hidden.push(next);
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('data-doom-compact-toggle', '1');
+        if (anking) {
+            btn.className = 'button-general';
+            btn.append(ankingIcon(target.closest('#qa')), ' ' + label);
+        } else {
+            btn.className = 'doom-compact-toggle';
+            btn.textContent = label;
+        }
+        function setOpen(open) {
+            hidden.forEach(function(el) {
+                if (open) el.removeAttribute('data-doom-compact-hidden');
+                else el.setAttribute('data-doom-compact-hidden', '1');
+            });
+            btn.setAttribute('aria-expanded', String(open));
+            if (anking) btn.classList.toggle('expanded-button', open);
+        }
+        btn.addEventListener('click', function(event) {
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(btn.getAttribute('aria-expanded') !== 'true');
+        });
+        setOpen(false);
+        target.parentNode.insertBefore(btn, target);
+    }
+
+    // Newer AnKing templates ship a hidden Extra button. Use it so the H key keeps working.
+    function setAnkingExtra(qa, compact) {
+        var button = qa.querySelector('#anking-extra-button');
+        var content = qa.querySelector('#anking-extra-content');
+        var panel = qa.querySelector('#anking-extra-panel');
+        if (window.noteOLEDState) window.noteOLEDState['anking-oled-desktop-extra-compact'] = compact;
+        root.classList.toggle('anking-extra-compact', compact);
+        root.classList.toggle('doom-anking-compact', compact);
+        if (!button || !content) return false;
+        var home = qa.querySelector(compact ? '#anking-extra-oled' : '#anking-extra-normal');
+        if (panel && home && panel.parentNode !== home) home.appendChild(panel);
+        button.setAttribute('aria-expanded', 'false');
+        content.hidden = compact;
+        var icon = button.querySelector('img');
+        if (compact && icon && !icon.hasAttribute('data-doom-icon')) {
+            var small = ankingIcon(qa);
+            small.setAttribute('data-doom-icon', '1');
+            icon.replaceWith(small);
+        }
+        return true;
+    }
+
+    function firstVisibleAfter(children, start) {
+        for (var i = start + 1; i < children.length; i++) {
+            if (!isBoilerplate(children[i])) return i;
+        }
+        return -1;
+    }
+
+    // Loose text and line breaks after the answer need a wrapper before they can be folded.
+    function wrapAfter(container, node) {
+        var nodes = Array.from(container.childNodes);
+        function nextTag(tag) {
+            return nodes.findIndex(function(n, i) { return i > nodes.indexOf(node) && n.nodeName === tag; });
+        }
+        // A divider marks the end of the answer better than a line break inside it.
+        var split = nextTag('HR');
+        if (split < 0) split = nextTag('BR');
+        if (split < 0) return null;
+        var trailing = nodes.slice(split + 1).filter(function(n) {
+            return !(n.nodeType === 8 || (n.nodeType === 1 && /^(SCRIPT|STYLE|LINK)$/.test(n.tagName)));
+        });
+        while (trailing.length && !hasVisibleContent(trailing[0])) trailing.shift();
+        // A second clozed line is part of the answer, not an extra field.
+        if (!trailing.length || trailing.some(function(n) {
+            return n.nodeType === 1 && (n.matches('.cloze, .cloze-inactive') || n.querySelector('.cloze, .cloze-inactive'));
+        })) return null;
+        var wrap = document.createElement('div');
+        wrap.setAttribute('data-doom-compact-wrap', '1');
+        container.insertBefore(wrap, trailing[0]);
+        trailing.forEach(function(n) { wrap.appendChild(n); });
+        return wrap;
+    }
+
+    function findGenericTarget(qa) {
+        var container = qa;
+        for (;;) {
+            var inner = Array.from(container.children).filter(function(c) {
+                return !/^(SCRIPT|STYLE|LINK)$/.test(c.tagName);
+            });
+            var loose = Array.from(container.childNodes).some(function(n) {
+                return n.nodeType === 3 && n.nodeValue.trim();
+            });
+            if (loose || inner.length !== 1 || inner[0].tagName !== 'DIV' || inner[0].classList.contains('cloze')) break;
+            container = inner[0];
+        }
+        var children = Array.from(container.children);
+        var clozes = container.querySelectorAll('.cloze, .cloze-inactive');
+        if (clozes.length) {
+            // Start after the last clozed block so no part of the answer is folded away.
+            var last = clozes[clozes.length - 1];
+            if (last.parentNode === container) return wrapAfter(container, last);
+            while (last.parentNode !== container) last = last.parentNode;
+            var found = firstVisibleAfter(children, children.indexOf(last));
+            return found >= 0 ? children[found] : null;
+        }
+        var line = container.querySelector(':scope > hr#answer') || container.querySelector(':scope > hr');
+        if (!line) return null;
+        var first = firstVisibleAfter(children, children.indexOf(line));
+        if (first < 0) return null;
+        // After the answer line, the first block is the answer itself.
+        var second = firstVisibleAfter(children, first);
+        return second >= 0 ? children[second] : null;
+    }
+
+    function applyCompact(qa) {
+        cleanupCompact(qa);
+        if (mode === 'template') {
+            // Put back only what an earlier card or setting changed.
+            if (window.__doomAnkingExtra) setAnkingExtra(qa, false);
+            window.__doomAnkingExtra = false;
+            return;
+        }
+        var compact = mode === 'compact';
+        window.__doomAnkingExtra = compact;
+        var native = setAnkingExtra(qa, compact);
+        if (!isAnswer || native) return;
+
+        var extra = qa.querySelector('#extra');
+        var extraHint = extra && extra.closest('.hintBtn');
+        if (extraHint) {
+            // This template already folds Extra into a button.
+            if (!compact && !hintIsOpen(extraHint)) {
+                extraHint.setAttribute('data-doom-compact-hint', 'opened');
+                extraHint.querySelector('button').click();
+            }
+            return;
+        }
+        if (!compact) return;
+        if (extra) {
+            if (hasVisibleContent(extra)) {
+                insertCompactToggle(extra, 'Extra', Boolean(document.querySelector('.button-general')));
+            }
+            return;
+        }
+        var open = Array.from(qa.querySelectorAll('.hintBtn')).find(function(hint) {
+            return hint.querySelector('button') && hint.querySelector('div') && hintIsOpen(hint);
+        });
+        if (open) {
+            open.setAttribute('data-doom-compact-hint', 'closed');
+            open.querySelector('button').click();
+            return;
+        }
+        // Button layouts such as AnKing without an Extra field have nothing left to fold.
+        // Templates with their own fold buttons, such as Remnesis, already look after themselves.
+        if (qa.querySelector('.hintBtn, .button-general, button[aria-controls][aria-expanded]')) return;
+        var target = findGenericTarget(qa);
+        if (target) insertCompactToggle(target, target.classList.contains('mycomments') ? 'Comment' : 'Extra', false);
+    }
+
+    function apply(fresh) {
+        try {
+            applyOled();
+            var qa = document.getElementById('qa');
+            if (!qa) return;
+            // Do not fold a field the user has just opened when only OLED changed.
+            var key = mode + ':' + isAnswer;
+            var marker = qa.firstElementChild;
+            if (!fresh && marker && marker.__doomCompact === key) return;
+            applyCompact(qa);
+            if (qa.firstElementChild) qa.firstElementChild.__doomCompact = key;
+        } catch (error) {
+            console.error('Doom Anki card appearance:', error);
+        }
+    }
+
+    apply(false);
+    // MathJax and external scripts can delay a card. Run again once Anki has finished drawing it.
+    if (DOOM_NEW_CARD && typeof _queueAction === 'function') _queueAction(function() { apply(true); });
+})(DOOM_OLED_FLAG, DOOM_NIGHT_FLAG, DOOM_COMPACT_MODE, DOOM_IS_ANSWER_FLAG);
+"""
+
+
+def _apply_reviewer_card_appearance(is_answer: bool | None = None) -> None:
+    if mw is None or getattr(mw, "state", "") != "review":
+        return
+    reviewer = getattr(mw, "reviewer", None)
+    web = getattr(reviewer, "web", None)
+    if web is None:
+        return
+    new_card = is_answer is not None
+    if is_answer is None:
+        is_answer = getattr(reviewer, "state", "") == "answer"
+    cfg = _get_config()
+    mode = _card_compact_rule(cfg, getattr(reviewer, "card", None)) or _compact_mode(cfg)
+    values = {
+        "DOOM_NEW_CARD": new_card,
+        "DOOM_OLED_FLAG": _oled_ui_active(cfg),
+        "DOOM_NIGHT_FLAG": bool(theme_manager.night_mode),
+        "DOOM_COMPACT_MODE": mode,
+        "DOOM_IS_ANSWER_FLAG": bool(is_answer),
+    }
+    script = _CARD_APPEARANCE_JS
+    for name, value in values.items():
+        script = script.replace(name, json.dumps(value))
+    web.eval(script)
+
+
 def _toggle_oled_ui() -> None:
     global _oled_ui_override
-    _oled_ui_override = not _oled_ui_active(_get_config())
+    if mw is None or mw.state not in ("deckBrowser", "overview", "review"):
+        return
+    cfg = dict(_get_config())
+    enabled = not _oled_ui_active(cfg)
+    _oled_ui_override = enabled
+    cfg["oled_ui_default"] = enabled
+    mw.addonManager.writeConfig(__name__, cfg)
     _refresh_oled_ui()
+    _apply_reviewer_card_appearance()
+
+
+def _toggle_compact_card() -> None:
+    if mw is None or mw.state not in ("deckBrowser", "overview", "review"):
+        return
+    from aqt.utils import tooltip
+
+    cfg = dict(_get_config())
+    # Turning Compact off returns to the mode used before, which can be Show or the template default.
+    if _compact_mode(cfg) == "compact":
+        previous = cfg.get("_compact_card_previous")
+        cfg["compact_card_mode"] = previous if previous in ("template", "show") else "template"
+    else:
+        cfg["_compact_card_previous"] = _compact_mode(cfg)
+        cfg["compact_card_mode"] = "compact"
+    mw.addonManager.writeConfig(__name__, cfg)
+    _apply_reviewer_card_appearance()
+    label = "Compact cards: " + ("On" if cfg["compact_card_mode"] == "compact" else "Off")
+    if mw.state != "review":
+        tooltip(label)
+        return
+    card = getattr(mw.reviewer, "card", None)
+    if _card_compact_rule(cfg, card) is not None:
+        tooltip(f"{label}. {html.escape(card.note_type()['name'])} has its own setting.")
 
 
 def _build_deck_counts_mode_css(mode: str, cfg: dict[str, Any], *, is_overview: bool) -> str:
@@ -2237,6 +2642,8 @@ def _on_webview_will_set_content(web_content: Any, context: Any) -> None:
     css_joined = " ".join(getattr(web_content, "css", []) or [])
     if "css/toolbar.css" in css_joined:
         web_content.head += _TOOLBAR_PILL_CSS
+    if ctx_name in ("DeckBrowserBottomBar", "OverviewBottomBar"):
+        web_content.head += "<script>document.documentElement.setAttribute('data-doom-deck-bottom', '');</script>"
     if ctx_name == "DeckBrowser":
         themed = bool(cfg.get("monokai_pro_theme", True))
         css = _build_deckbrowser_css(mono, _count_format(cfg, "deck")[0], themed, wide_font)
@@ -2290,6 +2697,8 @@ body table:has(#study) :is(.new-count, .learn-count, .review-count, .bury-count)
 
     if cfg.get("stable_card_scrollbar_gutter", True) and mw and hasattr(mw, "reviewer") and context is mw.reviewer:
         web_content.head += _OVERLAY_SCROLLBAR_CSS
+    if reviewer_card:
+        web_content.head += _CARD_APPEARANCE_CSS
     if _oled_ui_active(cfg) and not _is_card_context(context) and not reviewer_card:
         web_content.head += f"<script>{_oled_web_script(cfg, True)}</script>"
 
@@ -2676,6 +3085,7 @@ def _bind_alt_shortcut(key_str: str, callback: Any) -> None:
     for v in variants:
         sc = QShortcut(QKeySequence(v), mw)
         sc.setContext(Qt.ShortcutContext.WindowShortcut)
+        sc.setAutoRepeat(False)
         sc.activated.connect(callback)
         _fullscreen_shortcuts.append(sc)
 
@@ -2708,6 +3118,14 @@ def _setup_fullscreen_shortcuts() -> None:
     toggle_bars_key = str(cfg.get("toggle_bars_shortcut", "Alt+B")).strip()
     if toggle_bars_key:
         _bind_alt_shortcut(toggle_bars_key, _toggle_bars_manual)
+
+    for name, default, callback in (
+        ("oled_shortcut", "Shift+O", _toggle_oled_ui),
+        ("compact_shortcut", "Shift+P", _toggle_compact_card),
+    ):
+        key = str(cfg.get(name, default)).strip()
+        if key:
+            _bind_alt_shortcut(key, callback)
 
     undo = str(cfg.get("undo_shortcut", "z")).strip()
     if undo:
@@ -2773,14 +3191,6 @@ class _AltMenuBarFilter(QObject):
             return False
         if etype == QEvent.Type.KeyPress:
             key = event.key()
-            if (
-                key == Qt.Key.Key_O and event.modifiers() == Qt.KeyboardModifier.ShiftModifier
-                and mw.isActiveWindow() and mw.state in ("deckBrowser", "overview")
-                and not isinstance(QApplication.focusWidget(), (QLineEdit, QTextEdit, QPlainTextEdit))
-            ):
-                if not event.isAutoRepeat():
-                    _toggle_oled_ui()
-                return True
             nvkey = int(event.nativeVirtualKey()) if (sys.platform == "win32" and hasattr(event, "nativeVirtualKey")) else 0
 
             if self._is_alt_event(event):
@@ -3208,6 +3618,7 @@ def _open_doom_settings() -> None:
             oled_default = saved_oled_default
         _menubar_overrides.clear()
         _refresh_oled_ui()
+        _apply_reviewer_card_appearance()
         _apply_window_identity()
         _setup_fullscreen_shortcuts()
         _sync_bars_visibility()
