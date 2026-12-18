@@ -2497,8 +2497,71 @@ def _apply_review_window_colors() -> None:
         _apply_windows_titlebar_color(mw)
 
 
+_objc_lib: Any = None
+
+
+def _objc() -> Any:
+    """Load the Objective-C runtime and AppKit once, on macOS only."""
+    global _objc_lib
+    if _objc_lib is None:
+        lib = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        lib.objc_getClass.restype = ctypes.c_void_p
+        lib.objc_getClass.argtypes = [ctypes.c_char_p]
+        lib.sel_registerName.restype = ctypes.c_void_p
+        lib.sel_registerName.argtypes = [ctypes.c_char_p]
+        lib.appkit = ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+        _objc_lib = lib
+    return _objc_lib
+
+
+def _objc_send(receiver: Any, selector: str, *args: Any, restype: Any = ctypes.c_void_p, argtypes: tuple = ()) -> Any:
+    lib = _objc()
+    # objc_msgSend needs an exact prototype for each call, especially on Apple silicon.
+    send = ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p, *argtypes)(
+        ctypes.cast(lib.objc_msgSend, ctypes.c_void_p).value
+    )
+    return send(receiver, lib.sel_registerName(selector.encode()), *args)
+
+
+def _apply_macos_titlebar_color(widget: QWidget, rgb: tuple[int, int, int] | None) -> None:
+    """Color the native title bar and pick a matching light or dark frame.
+
+    None restores the system title bar and appearance.
+    """
+    view = int(widget.winId())
+    if not view:
+        return
+    window = _objc_send(view, "window")
+    if not window:
+        return
+    lib = _objc()
+    bool_arg = (ctypes.c_bool,)
+    if rgb is None:
+        _objc_send(window, "setTitlebarAppearsTransparent:", False, restype=None, argtypes=bool_arg)
+        color = _objc_send(lib.objc_getClass(b"NSColor"), "windowBackgroundColor")
+        _objc_send(window, "setBackgroundColor:", color, restype=None, argtypes=(ctypes.c_void_p,))
+        _objc_send(window, "setAppearance:", None, restype=None, argtypes=(ctypes.c_void_p,))
+        return
+    red, green, blue = (channel / 255 for channel in rgb)
+    double = ctypes.c_double
+    color = _objc_send(
+        lib.objc_getClass(b"NSColor"), "colorWithSRGBRed:green:blue:alpha:",
+        red, green, blue, 1.0, argtypes=(double, double, double, double),
+    )
+    # A dark appearance gives light title text and a dark hairline around the window.
+    name = "NSAppearanceNameDarkAqua" if _caption_text_color(rgb) else "NSAppearanceNameAqua"
+    appearance_name = ctypes.c_void_p.in_dll(lib.appkit, name).value
+    appearance = _objc_send(
+        lib.objc_getClass(b"NSAppearance"), "appearanceNamed:", appearance_name,
+        argtypes=(ctypes.c_void_p,),
+    )
+    _objc_send(window, "setAppearance:", appearance, restype=None, argtypes=(ctypes.c_void_p,))
+    _objc_send(window, "setTitlebarAppearsTransparent:", True, restype=None, argtypes=bool_arg)
+    _objc_send(window, "setBackgroundColor:", color, restype=None, argtypes=(ctypes.c_void_p,))
+
+
 def _apply_windows_titlebar_color(widget: QWidget, *, reset: bool = False) -> None:
-    if sys.platform != "win32":
+    if sys.platform not in ("win32", "darwin"):
         return
     cfg = _get_config()
     oled = _oled_ui_active(cfg)
@@ -2515,7 +2578,10 @@ def _apply_windows_titlebar_color(widget: QWidget, *, reset: bool = False) -> No
             return _rgb_to_colorref(*(int(hex_color[i:i + 2], 16) for i in (0, 2, 4)))
 
         caption, text, border = colorref("chrome"), colorref("muted"), colorref("controls")
+        chrome_hex = colors["chrome"].removeprefix("#")
+        caption_rgb: tuple[int, int, int] | None = tuple(int(chrome_hex[i:i + 2], 16) for i in (0, 2, 4))  # type: ignore[assignment]
         if reset:
+            caption_rgb = None
             # DWMWA_COLOR_DEFAULT restores the system colors.
             caption = text = border = 0xFFFFFFFF
         elif widget is mw:
@@ -2525,10 +2591,14 @@ def _apply_windows_titlebar_color(widget: QWidget, *, reset: bool = False) -> No
                 bars = (getattr(mw, "toolbarWeb", None), getattr(mw, "bottomWeb", None))
                 if all(bar is not None and bar.isHidden() for bar in bars):
                     caption = _rgb_to_colorref(*_review_card_rgb)
+                    caption_rgb = _review_card_rgb
                     text = _caption_text_color(_review_card_rgb)
                     if _review_card_rgb == (0, 0, 0):
                         border = _DWM_COLOR_NONE
 
+        if sys.platform == "darwin":
+            _apply_macos_titlebar_color(widget, caption_rgb)
+            return
         dwmapi = ctypes.windll.dwmapi
         for attr, val in ((35, caption), (36, text), (34, border)):
             c_val = ctypes.c_int(val)
@@ -2600,7 +2670,7 @@ def _apply_qt_monokai_theme() -> None:
     qss = _MONOKAI_PRO_QT_DARK_QSS if oled or theme_manager.night_mode else _MONOKAI_PRO_QT_LIGHT_QSS
     qss = qss.replace("'Atkinson Hyperlegible Next'", json.dumps(_ui_sans(cfg), ensure_ascii=False))
     app.setStyleSheet(existing + "\n" + marker + "\n" + _theme_css(qss, cfg, oled=oled))
-    if sys.platform == "win32":
+    if sys.platform in ("win32", "darwin"):
         if _titlebar_filter is None:
             _titlebar_filter = _TitlebarColorFilter(app)
             app.installEventFilter(_titlebar_filter)
