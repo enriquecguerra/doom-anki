@@ -2523,6 +2523,30 @@ def _objc_send(receiver: Any, selector: str, *args: Any, restype: Any = ctypes.c
     return send(receiver, lib.sel_registerName(selector.encode()), *args)
 
 
+def _set_macos_titlebar_decoration_hidden(window: Any, hidden: bool) -> None:
+    """Hide or restore AppKit's thin highlight strip at the top of the window."""
+    content_view = _objc_send(window, "contentView")
+    theme_frame = _objc_send(content_view, "superview") if content_view else None
+    if not theme_frame:
+        return
+    stack = [theme_frame]
+    while stack:
+        subviews = _objc_send(stack.pop(), "subviews")
+        if not subviews:
+            continue
+        count = _objc_send(subviews, "count", restype=ctypes.c_ulong)
+        for index in range(count):
+            view = _objc_send(subviews, "objectAtIndex:", index, argtypes=(ctypes.c_ulong,))
+            cls = _objc_send(view, "class")
+            description = _objc_send(cls, "description") if cls else None
+            name = _objc_send(description, "UTF8String", restype=ctypes.c_char_p) if description else b""
+            if name == b"_NSTitlebarDecorationView":
+                _objc_send(view, "setHidden:", hidden, restype=None, argtypes=(ctypes.c_bool,))
+                _objc_send(view, "setAlphaValue:", 0.0 if hidden else 1.0, restype=None, argtypes=(ctypes.c_double,))
+            else:
+                stack.append(view)
+
+
 def _apply_macos_titlebar_color(widget: QWidget, rgb: tuple[int, int, int] | None) -> None:
     """Color the native title bar and pick a matching light or dark frame.
 
@@ -2537,6 +2561,8 @@ def _apply_macos_titlebar_color(widget: QWidget, rgb: tuple[int, int, int] | Non
     lib = _objc()
     bool_arg = (ctypes.c_bool,)
     if rgb is None:
+        _objc_send(window, "setHasShadow:", True, restype=None, argtypes=bool_arg)
+        _set_macos_titlebar_decoration_hidden(window, False)
         _objc_send(window, "setTitlebarAppearsTransparent:", False, restype=None, argtypes=bool_arg)
         color = _objc_send(lib.objc_getClass(b"NSColor"), "windowBackgroundColor")
         _objc_send(window, "setBackgroundColor:", color, restype=None, argtypes=(ctypes.c_void_p,))
@@ -2558,6 +2584,11 @@ def _apply_macos_titlebar_color(widget: QWidget, rgb: tuple[int, int, int] | Non
     _objc_send(window, "setAppearance:", appearance, restype=None, argtypes=(ctypes.c_void_p,))
     _objc_send(window, "setTitlebarAppearsTransparent:", True, restype=None, argtypes=bool_arg)
     _objc_send(window, "setBackgroundColor:", color, restype=None, argtypes=(ctypes.c_void_p,))
+    # On pure black, macOS still draws a grey rim with the shadow and a thin strip
+    # at the top. Remove both there, and restore them for any other color.
+    black = rgb == (0, 0, 0)
+    _objc_send(window, "setHasShadow:", not black, restype=None, argtypes=bool_arg)
+    _set_macos_titlebar_decoration_hidden(window, black)
 
 
 def _apply_windows_titlebar_color(widget: QWidget, *, reset: bool = False) -> None:
